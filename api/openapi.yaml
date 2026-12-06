@@ -1,0 +1,6432 @@
+# LipLip API contract — source of truth for backend, web and mobile.
+# Edit through a pull request in liplip-docs. Lint: npx @redocly/cli lint api/openapi.yaml
+openapi: 3.1.0
+info:
+  title: LipLip API
+  version: 1.0.0
+  summary: AI-assisted speech practice for Egyptian Arabic-speaking children.
+  description: |-
+    The contract between the LipLip clients (React web, Flutter mobile) and the .NET API.
+    **Change this file first, then the code.** Every change goes through a pull request in `liplip-docs` that the
+    backend, web and mobile teams approve.
+
+    ## Conventions
+    - **Base path** `/api`. JSON bodies in `camelCase`. Uploads use `multipart/form-data`.
+    - **Dates**: `date` = `YYYY-MM-DD`; `date-time` = ISO 8601 in UTC (`2026-12-01T17:02:00Z`).
+    - **Ids** are positive integers.
+    - **Enums** are PascalCase strings (`Initial`, `Correct`). Unknown values must not crash a client.
+    - **Nullable** fields are always present with `null`, never omitted.
+    - **Errors** use RFC 9457 problem details (`application/problem+json`). Clients switch on `title`, never on `detail`.
+    - **Not found vs forbidden**: when a caller may not see a child, plan or attempt, the API answers **404**, not 403,
+      so it never reveals that the record exists.
+    - **Children never sign in** (Child Profile Only). A parent opens child mode on their own token.
+
+    ## Authentication
+    `POST /api/auth/login` or `/register` returns a JWT. Send it on every call:
+    `Authorization: Bearer <token>`. Tokens expire (`expiresAt`); on `401` the client signs the user in again.
+    A deactivated account is refused on its next request.
+
+    ## Releases
+    Each operation carries `x-release` (and `x-status` when it is only planned) so the team builds the contract in slices.
+
+    | Release | Name | Scope |
+    |---|---|---|
+    | **R1** | Foundation and the first practice loop | Auth, account, children, consent, sounds and media, baseline assessment, attempts with speech assessment and manual marking. |
+    | **R2** | Specialist and plans | Specialist links, plans and Specialist decisions, daily sessions, progress, adaptive decision log, admin verification and users. |
+    | **R3** | Engagement and content | Explore Alphabet, stories, activities, games, content review, admin content management and insights. |
+    | **R4** | Planned | Designed but not built in the hackathon: password reset, notifications, linking code, licence upload, decision approval, AI agreement stats, admin permissions, video consultations. |
+
+    ## Error codes
+    | HTTP | `title` | Meaning |
+    |---|---|---|
+    | 400 | `validation_failed` | Input failed validation; see `errors`. |
+    | 400 | `invalid_audio` | Audio is not a WAV, PCM 16-bit, 16 kHz, mono. |
+    | 400 | `wrong_password / same_password` | Change-password checks. |
+    | 400 | `cannot_deactivate_self` | An admin tried to deactivate their own account. |
+    | 401 | `unauthorized` | Missing, invalid or expired token. |
+    | 401 | `invalid_credentials` | Wrong email or password. |
+    | 403 | `forbidden` | The role may not call this endpoint. |
+    | 403 | `account_inactive` | The account was deactivated by an admin. |
+    | 403 | `not_verified` | A Specialist who is not verified yet called a Specialist-only endpoint. |
+    | 403 | `consent_required` | No active Practice consent for the child. |
+    | 404 | `not_found` | The resource does not exist **or** the caller may not see it. |
+    | 404 | `no_active_plan` | Today's session was requested for a child with no Active plan. |
+    | 404 | `specialist_not_found / parent_not_found` | No account with that email. |
+    | 409 | `email_taken` | The email is already registered. |
+    | 409 | `already_granted / already_revoked` | Consent state conflict. |
+    | 409 | `link_exists / no_link / already_linked` | Link state conflict. |
+    | 409 | `specialist_not_verified` | The requested Specialist is not verified yet. |
+    | 409 | `already_verified` | The Specialist is already verified. |
+    | 409 | `assessment_in_progress` | The child already has an InProgress assessment. |
+    | 409 | `invalid_plan_state` | The plan's status does not allow this action. |
+    | 409 | `already_decided` | A parent tried to re-mark a decided attempt. |
+    | 409 | `insufficient_content` | Not enough approved items to build the game. |
+    | 409 | `story_in_use / activity_in_use` | Cannot delete content that is still used. |
+    | 413 | `payload_too_large` | Upload is over the size limit. |
+    | 415 | `unsupported_media_type` | Wrong file type. |
+    | 429 | `too_many_requests` | Rate limit hit (sign-in and password reset). |
+
+    ## Core rules the API enforces
+    1. No attempt is stored without an active **Practice consent** (FR-10).
+    2. An attempt belongs to **exactly one** of a session or an assessment, of the same child.
+    3. Recordings are **encrypted at rest**; only the child's guardians and linked Specialist can play them.
+    4. Camera video **never** reaches the API: only three lip/jaw numbers per attempt (FR-33).
+    5. When the speech provider is unsure, slow or failing, the attempt becomes **Pending** for manual marking. No result is invented.
+    6. At most **one Active plan** per child. The adaptive engine works inside the Active plan and never overrides a Specialist decision.
+    7. Children only see **Approved** content (FR-16).
+  contact:
+    name: LipLip team — Faculty of Computers & AI, Benha University
+servers:
+- url: http://localhost:5080
+  description: Local .NET API (adjust the port to your launchSettings).
+- url: http://localhost:4010
+  description: Prism mock server (`npm run mock`).
+security:
+- bearerAuth: []
+tags:
+- name: System
+  description: Health check.
+- name: Auth
+  description: 'Register, sign in and the current user. Children never sign in: a parent opens child mode on their own session.'
+- name: Account
+  description: The signed-in user's own profile and password.
+- name: Children
+  description: Child profiles and the guardians linked to them (Child Profile Only).
+- name: Consents
+  description: Practice and research consent. No attempt is stored without an active Practice consent.
+- name: Specialist links
+  description: Linking a child to a speech-language Specialist (optional).
+- name: Content
+  description: 'Approved content shown to children: sounds, media files, Explore Alphabet, stories, activities and games.'
+- name: Assessments
+  description: Baseline and follow-up assessments, and the baseline profile.
+- name: Attempts
+  description: 'Recording, speech assessment and manual marking: the core loop.'
+- name: Plans
+  description: 'Therapy plans: initial pathway, suggested plans and Specialist decisions.'
+- name: Sessions
+  description: Daily practice sessions built from the Active plan.
+- name: Progress
+  description: Practice and accuracy summaries for parents and Specialists.
+- name: Adaptive
+  description: The rule-based adaptive engine's decision log.
+- name: Content review
+  description: Specialists approve content before children see it.
+- name: Admin · Users
+  description: Specialist verification, account activation and admin permissions.
+- name: Admin · Content
+  description: Sounds, content items, media uploads, stories and activities.
+- name: Admin · Insights
+  description: Dashboard numbers and the adaptive rules.
+- name: Notifications
+  description: Planned (FR-44).
+- name: Video consultations
+  description: Planned extension (FR-45).
+x-tagGroups:
+- name: Accounts
+  tags:
+  - System
+  - Auth
+  - Account
+- name: Family
+  tags:
+  - Children
+  - Consents
+  - Specialist links
+- name: Practice
+  tags:
+  - Content
+  - Assessments
+  - Attempts
+  - Plans
+  - Sessions
+  - Progress
+  - Adaptive
+- name: Specialist
+  tags:
+  - Content review
+- name: Administration
+  tags:
+  - Admin · Users
+  - Admin · Content
+  - Admin · Insights
+- name: Planned
+  tags:
+  - Notifications
+  - Video consultations
+paths:
+  /api/health:
+    get:
+      tags:
+      - System
+      summary: Health check
+      operationId: getHealth
+      description: '**Release:** R1  ·  **Access:** Public (no token).'
+      x-release: R1
+      x-roles:
+      - Public
+      security: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+  /api/auth/forgot-password:
+    post:
+      tags:
+      - Auth
+      summary: Request a password reset email
+      operationId: forgotPassword
+      description: |-
+        **Release:** R4  ·  **Access:** Public (no token).
+
+        **Status:** Planned — not in the hackathon build. Design exists; build when the release starts.
+
+        FR-09. Always answers 204, whether or not the email exists, so accounts cannot be discovered.
+      x-release: R4
+      x-roles:
+      - Public
+      x-status: Planned — not in the hackathon build. Design exists; build when the release starts.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ForgotPasswordRequest'
+      responses:
+        '204':
+          description: Done. No content.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /api/auth/login:
+    post:
+      tags:
+      - Auth
+      summary: Sign in
+      operationId: login
+      description: |-
+        **Release:** R1  ·  **Access:** Public (no token).
+
+        Errors: `401 invalid_credentials`, `403 account_inactive`.
+      x-release: R1
+      x-roles:
+      - Public
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /api/auth/me:
+    get:
+      tags:
+      - Auth
+      summary: Current user
+      operationId: getMe
+      description: '**Release:** R1  ·  **Access:** Any signed-in user.'
+      x-release: R1
+      x-roles:
+      - Any
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /api/auth/register:
+    post:
+      tags:
+      - Auth
+      summary: Register a parent or Specialist
+      operationId: register
+      description: |-
+        **Release:** R1  ·  **Access:** Public (no token).
+
+        Creates the account and signs it in (FR-01). Specialists can sign in but stay unverified until an admin verifies them (FR-05): Specialist-only endpoints answer `403 not_verified` until then.
+
+        Errors: `409 email_taken`.
+      x-release: R1
+      x-roles:
+      - Public
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterRequest'
+      responses:
+        '201':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/auth/reset-password:
+    post:
+      tags:
+      - Auth
+      summary: Set a new password with a reset token
+      operationId: resetPassword
+      description: |-
+        **Release:** R4  ·  **Access:** Public (no token).
+
+        **Status:** Planned — not in the hackathon build. Design exists; build when the release starts.
+
+        Errors: `400 invalid_token` (expired or used).
+      x-release: R4
+      x-roles:
+      - Public
+      x-status: Planned — not in the hackathon build. Design exists; build when the release starts.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ResetPasswordRequest'
+      responses:
+        '204':
+          description: Done. No content.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+  /api/account:
+    get:
+      tags:
+      - Account
+      summary: My account
+      operationId: getAccount
+      description: '**Release:** R1  ·  **Access:** Any signed-in user.'
+      x-release: R1
+      x-roles:
+      - Any
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Account'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    put:
+      tags:
+      - Account
+      summary: Update my account
+      operationId: updateAccount
+      description: |-
+        **Release:** R1  ·  **Access:** Any signed-in user.
+
+        Specialist-only fields (specialty, workplace) are ignored for other roles.
+      x-release: R1
+      x-roles:
+      - Any
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateAccountRequest'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Account'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /api/account/license:
+    post:
+      tags:
+      - Account
+      summary: Upload my licence document
+      operationId: uploadLicense
+      description: |-
+        **Release:** R4  ·  **Access:** Roles: Specialist.
+
+        **Status:** Planned — not in the hackathon build. Design exists; build when the release starts.
+
+        D44. PDF or image ≤ 5 MB. Shown to the admin in the verification queue.
+      x-release: R4
+      x-roles:
+      - Specialist
+      x-status: Planned — not in the hackathon build. Design exists; build when the release starts.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/FileUpload'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Account'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+  /api/account/password:
+    post:
+      tags:
+      - Account
+      summary: Change my password
+      operationId: changePassword
+      description: |-
+        **Release:** R1  ·  **Access:** Any signed-in user.
+
+        Errors: `400 wrong_password`, `400 same_password`.
+      x-release: R1
+      x-roles:
+      - Any
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChangePasswordRequest'
+      responses:
+        '204':
+          description: Done. No content.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /api/children:
+    get:
+      tags:
+      - Children
+      summary: List my children
+      operationId: listChildren
+      description: |-
+        **Release:** R1  ·  **Access:** Roles: Parent, Specialist.
+
+        A parent gets their own children. A verified Specialist gets the children actively linked to them.
+      x-release: R1
+      x-roles:
+      - Parent
+      - Specialist
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Child'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      tags:
+      - Children
+      summary: Add a child
+      operationId: createChild
+      description: |-
+        **Release:** R1  ·  **Access:** Roles: Parent.
+
+        Creates the profile and links the calling parent (FR-03). The child cannot practise until a Practice consent is granted.
+      x-release: R1
+      x-roles:
+      - Parent
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateChildRequest'
+      responses:
+        '201':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Child'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/children/{childId}:
+    get:
+      tags:
+      - Children
+      summary: Get a child
+      operationId: getChild
+      description: |-
+        **Release:** R1  ·  **Access:** Roles: Parent, Specialist.
+
+        404 when the child does not exist **or** the caller may not see it (no information leak).
+      x-release: R1
+      x-roles:
+      - Parent
+      - Specialist
+      parameters:
+      - name: childId
+        in: path
+        required: true
+        description: Child id.
+        schema:
+          type: integer
+          format: int32
+          minimum: 1
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Child'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    put:
+      tags:
+      - Children
+      summary: Update a child
+      operationId: updateChild
+      description: '**Release:** R1  ·  **Access:** Roles: Parent.'
+      x-release: R1
+      x-roles:
+      - Parent
+      parameters:
+      - name: childId
+        in: path
+        required: true
+        description: Child id.
+        schema:
+          type: integer
+          format: int32
+          minimum: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateChildRequest'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Child'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/children/{childId}/guardians:
+    post:
+      tags:
+      - Children
+      summary: Link another guardian
+      operationId: addGuardian
+      description: |-
+        **Release:** R1  ·  **Access:** Roles: Parent.
+
+        FR-04. Errors: `404 parent_not_found`, `409 already_linked`.
+      x-release: R1
+      x-roles:
+      - Parent
+      parameters:
+      - name: childId
+        in: path
+        required: true
+        description: Child id.
+        schema:
+          type: integer
+          format: int32
+          minimum: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AddGuardianRequest'
+      responses:
+        '204':
+          description: Done. No content.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/children/{childId}/consents:
+    get:
+      tags:
+      - Consents
+      summary: Consent history
+      operationId: listConsents
+      description: '**Release:** R1  ·  **Access:** Roles: Parent.'
+      x-release: R1
+      x-roles:
+      - Parent
+      parameters:
+      - name: childId
+        in: path
+        required: true
+        description: Child id.
+        schema:
+          type: integer
+          format: int32
+          minimum: 1
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Consent'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      tags:
+      - Consents
+      summary: Grant consent
+      operationId: grantConsent
+      description: |-
+        **Release:** R1  ·  **Access:** Roles: Parent.
+
+        FR-10..12. Only a guardian linked to the child can grant it. Errors: `409 already_granted`.
+      x-release: R1
+      x-roles:
+      - Parent
+      parameters:
+      - name: childId
+        in: path
+        required: true
+        description: Child id.
+        schema:
+          type: integer
+          format: int32
+          minimum: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GrantConsentRequest'
+      responses:
+        '201':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Consent'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/children/{childId}/consents/{consentId}/revoke:
+    post:
+      tags:
+      - Consents
+      summary: Revoke consent
+      operationId: revokeConsent
+      description: |-
+        **Release:** R1  ·  **Access:** Roles: Parent.
+
+        Revoking Practice consent blocks new attempts at once. Errors: `409 already_revoked`.
+      x-release: R1
+      x-roles:
+      - Parent
+      parameters:
+      - name: childId
+        in: path
+        required: true
+        description: Child id.
+        schema:
+          type: integer
+          format: int32
+          minimum: 1
+      - name: consentId
+        in: path
+        required: true
+        description: Consent id.
+        schema:
+          type: integer
+          format: int32
+          minimum: 1
+      responses:
+        '204':
+          description: Done. No content.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/children/{childId}/specialist-link:
+    post:
+      tags:
+      - Specialist links
+      summary: Ask a Specialist to link
+      operationId: requestSpecialistLink
+      description: |-
+        **Release:** R2  ·  **Access:** Roles: Parent.
+
+        FR-06. Creates a Pending link. Errors: `404 specialist_not_found`, `409 specialist_not_verified`, `409 link_exists`.
+      x-release: R2
+      x-roles:
+      - Parent
+      parameters:
+      - name: childId
+        in: path
+        required: true
+        description: Child id.
+        schema:
+          type: integer
+          format: int32
+          minimum: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RequestSpecialistLinkRequest'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Child'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/children/{childId}/specialist-link/end:
+    post:
+      tags:
+      - Specialist links
+      summary: End the link
+      operationId: endSpecialistLink
+      description: |-
+        **Release:** R2  ·  **Access:** Roles: Parent, Specialist.
+
+        Either side can end an Active or Pending link. Errors: `409 no_link`.
+      x-release: R2
+      x-roles:
+      - Parent
+      - Specialist
+      parameters:
+      - name: childId
+        in: path
+        required: true
+        description: Child id.
+        schema:
+          type: integer
+          format: int32
+          minimum: 1
+      responses:
+        '204':
+          description: Done. No content.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/specialist/link-code:
+    get:
+      tags:
+      - Specialist links
+      summary: My linking code
+      operationId: getLinkCode
+      description: |-
+        **Release:** R4  ·  **Access:** Roles: Specialist.
+
+        **Status:** Planned — not in the hackathon build. Design exists; build when the release starts.
+
+        D34. Parents can link with this code instead of the email.
+      x-release: R4
+      x-roles:
+      - Specialist
+      x-status: Planned — not in the hackathon build. Design exists; build when the release starts.
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LinkCode'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/specialist/link-code/regenerate:
+    post:
+      tags:
+      - Specialist links
+      summary: Regenerate my linking code
+      operationId: regenerateLinkCode
+      description: |-
+        **Release:** R4  ·  **Access:** Roles: Specialist.
+
+        **Status:** Planned — not in the hackathon build. Design exists; build when the release starts.
+      x-release: R4
+      x-roles:
+      - Specialist
+      x-status: Planned — not in the hackathon build. Design exists; build when the release starts.
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LinkCode'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/specialist/link-requests:
+    get:
+      tags:
+      - Specialist links
+      summary: Pending link requests
+      operationId: listLinkRequests
+      description: '**Release:** R2  ·  **Access:** Roles: Specialist.'
+      x-release: R2
+      x-roles:
+      - Specialist
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/SpecialistLinkRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/specialist/link-requests/{childId}/accept:
+    post:
+      tags:
+      - Specialist links
+      summary: Accept a link request
+      operationId: acceptLinkRequest
+      description: '**Release:** R2  ·  **Access:** Roles: Specialist.'
+      x-release: R2
+      x-roles:
+      - Specialist
+      parameters:
+      - name: childId
+        in: path
+        required: true
+        description: Child id.
+        schema:
+          type: integer
+          format: int32
+          minimum: 1
+      responses:
+        '204':
+          description: Done. No content.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/specialist/link-requests/{childId}/decline:
+    post:
+      tags:
+      - Specialist links
+      summary: Decline a link request
+      operationId: declineLinkRequest
+      description: '**Release:** R2  ·  **Access:** Roles: Specialist.'
+      x-release: R2
+      x-roles:
+      - Specialist
+      parameters:
+      - name: childId
+        in: path
+        required: true
+        description: Child id.
+        schema:
+          type: integer
+          format: int32
+          minimum: 1
+      responses:
+        '204':
+          description: Done. No content.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/activities:
+    get:
+      tags:
+      - Content
+      summary: Activities
+      operationId: listActivities
+      description: '**Release:** R3  ·  **Access:** Any signed-in user.'
+      x-release: R3
+      x-roles:
+      - Any
+      parameters:
+      - in: query
+        name: type
+        schema:
+          $ref: '#/components/schemas/ActivityType'
+        description: Filter by type.
+        required: false
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Activity'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /api/activities/{activityId}:
+    get:
+      tags:
+      - Content
+      summary: Activity with items
+      operationId: getActivity
+      description: '**Release:** R3  ·  **Access:** Any signed-in user.'
+      x-release: R3
+      x-roles:
+      - Any
+      parameters:
+      - name: activityId
+        in: path
+        required: true
+        description: Activity id.
+        schema:
+          type: integer
+          format: int32
+          minimum: 1
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Activity'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/content/files/{itemId}/{file}:
+    get:
+      tags:
+      - Content
+      summary: Content media file
+      operationId: getContentFile
+      description: |-
+        **Release:** R1  ·  **Access:** Public (no token).
+
+        Image or model audio of an approved content item. URLs come from the `imageUrl` / `audioUrl` fields; never build them by hand. Cacheable.
+      x-release: R1
+      x-roles:
+      - Public
+      security: []
+      parameters:
+      - name: itemId
+        in: path
+        required: true
+        description: Content item id.
+        schema:
+          type: integer
+          format: int32
+          minimum: 1
+      - name: file
+        in: path
+        required: true
+        description: File name taken from `imageUrl` / `audioUrl`, e.g. `image.webp`.
+        schema:
+          type: string
+      responses:
+        '200':
+          description: OK
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                contentMediaType: application/octet-stream
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/explore/letters:
+    get:
+      tags:
+      - Content
+      summary: Explore Alphabet
+      operationId: listExploreLetters
+      description: |-
+        **Release:** R3  ·  **Access:** Any signed-in user.
+
+        All 28 letters with their word pictures (FR-43). Records nothing.
+      x-release: R3
+      x-roles:
+      - Any
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ExploreLetter'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /api/games/memory:
+    get:
+      tags:
+      - Content
+      summary: Memory cards game
+      operationId: getMemoryGame
+      description: |-
+        **Release:** R3  ·  **Access:** Any signed-in user.
+
+        Errors: `409 insufficient_content`.
+      x-release: R3
+      x-roles:
+      - Any
+      parameters:
+      - in: query
+        name: soundId
+        schema:
+          type: integer
+          format: int32
+          minimum: 1
+        description: Limit to one sound.
+        required: false
+      - in: query
+        name: pairs
+        schema:
+          type: integer
+          format: int32
+          minimum: 3
+          maximum: 8
+          default: 6
+        description: Number of pairs.
+        required: false
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MemoryGame'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/games/puzzle:
+    get:
+      tags:
+      - Content
+      summary: Puzzle game
+      operationId: getPuzzleGame
+      description: '**Release:** R3  ·  **Access:** Any signed-in user.'
+      x-release: R3
+      x-roles:
+      - Any
+      parameters:
+      - in: query
+        name: soundId
+        schema:
+          type: integer
+          format: int32
+          minimum: 1
+        description: Limit to one sound.
+        required: false
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PuzzleGame'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/sounds:
+    get:
+      tags:
+      - Content
+      summary: Target sounds
+      operationId: listSounds
+      description: '**Release:** R1  ·  **Access:** Any signed-in user.'
+      x-release: R1
+      x-roles:
+      - Any
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Sound'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /api/stories:
+    get:
+      tags:
+      - Content
+      summary: Story library
+      operationId: listStories
+      description: '**Release:** R3  ·  **Access:** Any signed-in user.'
+      x-release: R3
+      x-roles:
+      - Any
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/StorySummary'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /api/stories/{storyId}:
+    get:
+      tags:
+      - Content
+      summary: Story with scenes
+      operationId: getStory
+      description: '**Release:** R3  ·  **Access:** Any signed-in user.'
+      x-release: R3
+      x-roles:
+      - Any
+      parameters:
+      - name: storyId
+        in: path
+        required: true
+        description: Story id.
+        schema:
+          type: integer
+          format: int32
+          minimum: 1
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Story'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/assessments/{assessmentId}:
+    get:
+      tags:
+      - Assessments
+      summary: Get an assessment
+      operationId: getAssessment
+      description: '**Release:** R1  ·  **Access:** Roles: Parent, Specialist.'
+      x-release: R1
+      x-roles:
+      - Parent
+      - Specialist
+      parameters:
+      - name: assessmentId
+        in: path
+        required: true
+        description: Assessment id.
+        schema:
+          type: integer
+          format: int32
+          minimum: 1
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Assessment'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/assessments/{assessmentId}/complete:
+    post:
+      tags:
+      - Assessments
+      summary: Complete an assessment
+      operationId: completeAssessment
+      description: |-
+        **Release:** R1  ·  **Access:** Roles: Parent, Specialist.
+
+        Builds the baseline profile. Unlinked child → an Active **Pathway** plan (FR-22). Linked child → a **Suggested** plan that waits for the Specialist (FR-23).
+      x-release: R1
+      x-roles:
+      - Parent
+      - Specialist
+      parameters:
+      - name: assessmentId
+        in: path
+        required: true
+        description: Assessment id.
+        schema:
+          type: integer
+          format: int32
+          minimum: 1
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Assessment'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/children/{childId}/assessments:
+    post:
+      tags:
+      - Assessments
+      summary: Start an assessment
+      operationId: startAssessment
+      description: |-
+        **Release:** R1  ·  **Access:** Roles: Parent, Specialist.
+
+        FR-20. Picks items for each target sound in the initial, medial and final positions by the child's age. Errors: `409 assessment_in_progress`, `403 consent_required`.
+      x-release: R1
+      x-roles:
+      - Parent
+      - Specialist
+      parameters:
+      - name: childId
+        in: path
+        required: true
+        description: Child id.
+        schema:
+          type: integer
+          format: int32
+          minimum: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateAssessmentRequest'
+      responses:
+        '201':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Assessment'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/children/{childId}/assessments/current:
+    get:
+      tags:
+      - Assessments
+      summary: Current assessment
+      operationId: getCurrentAssessment
+      description: |-
+        **Release:** R1  ·  **Access:** Roles: Parent, Specialist.
+
+        The InProgress assessment, or 404.
+      x-release: R1
+      x-roles:
+      - Parent
+      - Specialist
+      parameters:
+      - name: childId
+        in: path
+        required: true
+        description: Child id.
+        schema:
+          type: integer
+          format: int32
+          minimum: 1
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Assessment'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/children/{childId}/baseline-profile:
+    get:
+      tags:
+      - Assessments
+      summary: Baseline profile
+      operationId: getBaselineProfile
+      description: |-
+        **Release:** R1  ·  **Access:** Roles: Parent, Specialist.
+
+        Accuracy per sound and position from the latest completed baseline (FR-21).
+      x-release: R1
+      x-roles:
+      - Parent
+      - Specialist
+      parameters:
+      - name: childId
+        in: path
+        required: true
+        description: Child id.
+        schema:
+          type: integer
+          format: int32
+          minimum: 1
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/BaselineProfileEntry'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/attempts/{attemptId}/audio:
+    get:
+      tags:
+      - Attempts
+      summary: Play an attempt recording
+      operationId: getAttemptAudio
+      description: |-
+        **Release:** R1  ·  **Access:** Roles: Parent, Specialist.
+
+        Decrypted WAV. Only the child's guardians and linked Specialist (FR-34).
+      x-release: R1
+      x-roles:
+      - Parent
+      - Specialist
+      parameters:
+      - name: attemptId
+        in: path
+        required: true
+        description: Attempt id.
+        schema:
+          type: integer
+          format: int32
+          minimum: 1
+      responses:
+        '200':
+          description: OK
+          content:
+            audio/wav:
+              schema:
+                type: string
+                contentMediaType: audio/wav
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/attempts/{attemptId}/mark:
+    post:
+      tags:
+      - Attempts
+      summary: Mark an attempt
+      operationId: markAttempt
+      description: |-
+        **Release:** R1  ·  **Access:** Roles: Parent, Specialist.
+
+        FR-35. A parent marks attempts that are still pending; the linked Specialist can also change any result. Errors: `409 already_decided` (parent on a decided attempt).
+      x-release: R1
+      x-roles:
+      - Parent
+      - Specialist
+      parameters:
+      - name: attemptId
+        in: path
+        required: true
+        description: Attempt id.
+        schema:
+          type: integer
+          format: int32
+          minimum: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MarkAttemptRequest'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Attempt'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/children/{childId}/attempts:
+    get:
+      tags:
+      - Attempts
+      summary: A child's attempts
+      operationId: listChildAttempts
+      description: '**Release:** R1  ·  **Access:** Roles: Parent, Specialist.'
+      x-release: R1
+      x-roles:
+      - Parent
+      - Specialist
+      parameters:
+      - name: childId
+        in: path
+        required: true
+        description: Child id.
+        schema:
+          type: integer
+          format: int32
+          minimum: 1
+      - in: query
+        name: status
+        schema:
+          type: string
+          enum:
+          - all
+          - pending
+          default: all
+        description: '`pending` = waiting for a manual mark.'
+        required: false
+      - in: query
+        name: take
+        schema:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 200
+          default: 50
+        description: Most recent first.
+        required: false
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Attempt'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      tags:
+      - Attempts
+      summary: Upload an attempt
+      operationId: uploadAttempt
+      description: |-
+        **Release:** R1  ·  **Access:** Roles: Parent.
+
+        The core of LipLip (FR-30..35). The browser records, converts to 16 kHz mono WAV and uploads. The API stores the recording encrypted, asks the speech provider, and answers with what the child's screen needs.
+
+        - Provider unsure, slow or failing → `result: Pending`, the attempt goes to manual marking and is never lost.
+        - Exactly one of `sessionId` / `assessmentId`, and it must belong to this child.
+
+        Errors: `403 consent_required`, `400 invalid_audio`, `413` (> 5 MB).
+      x-release: R1
+      x-roles:
+      - Parent
+      parameters:
+      - name: childId
+        in: path
+        required: true
+        description: Child id.
+        schema:
+          type: integer
+          format: int32
+          minimum: 1
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/AttemptUpload'
+      responses:
+        '201':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AttemptResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+  /api/specialist/attempts:
+    get:
+      tags:
+      - Attempts
+      summary: Review queue across my children
+      operationId: listSpecialistAttempts
+      description: |-
+        **Release:** R2  ·  **Access:** Roles: Specialist.
+
+        D40. Attempts of all actively linked children, most recent first.
+      x-release: R2
+      x-roles:
+      - Specialist
+      parameters:
+      - in: query
+        name: status
+        schema:
+          type: string
+          enum:
+          - pending
+          - all
+          default: pending
+        description: Queue filter.
+        required: false
+      - in: query
+        name: childId
+        schema:
+          type: integer
+          format: int32
+          minimum: 1
+        description: Limit to one child.
+        required: false
+      - in: query
+        name: take
+        schema:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 200
+          default: 50
+        description: Page size.
+        required: false
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Attempt'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/children/{childId}/plans:
+    get:
+      tags:
+      - Plans
+      summary: A child's plans
+      operationId: listPlans
+      description: '**Release:** R2  ·  **Access:** Roles: Parent, Specialist.'
+      x-release: R2
+      x-roles:
+      - Parent
+      - Specialist
+      parameters:
+      - name: childId
+        in: path
+        required: true
+        description: Child id.
+        schema:
+          type: integer
+          format: int32
+          minimum: 1
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Plan'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      tags:
+      - Plans
+      summary: Build a plan by hand
+      operationId: createPlan
+      description: |-
+        **Release:** R2  ·  **Access:** Roles: Specialist.
+
+        D38. Creates a **Draft** plan (Source = Specialist). Activate it to start practice.
+      x-release: R2
+      x-roles:
+      - Specialist
+      parameters:
+      - name: childId
+        in: path
+        required: true
+        description: Child id.
+        schema:
+          type: integer
+          format: int32
+          minimum: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreatePlanRequest'
+      responses:
+        '201':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Plan'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/plans/{planId}:
+    get:
+      tags:
+      - Plans
+      summary: Get a plan
+      operationId: getPlan
+      description: '**Release:** R2  ·  **Access:** Roles: Parent, Specialist.'
+      x-release: R2
+      x-roles:
+      - Parent
+      - Specialist
+      parameters:
+      - name: planId
+        in: path
+        required: true
+        description: Therapy plan id.
+        schema:
+          type: integer
+          format: int32
+          minimum: 1
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Plan'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/plans/{planId}/accept:
+    post:
+      tags:
+      - Plans
+      summary: Accept a suggested plan
+      operationId: acceptPlan
+      description: |-
+        **Release:** R2  ·  **Access:** Roles: Specialist.
+
+        FR-24. Suggested → Active, Decision = Accepted. Any previous Active plan becomes Completed.
+      x-release: R2
+      x-roles:
+      - Specialist
+      parameters:
+      - name: planId
+        in: path
+        required: true
+        description: Therapy plan id.
+        schema:
+          type: integer
+          format: int32
+          minimum: 1
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Plan'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/plans/{planId}/activate:
+    post:
+      tags:
+      - Plans
+      summary: Activate a plan
+      operationId: activatePlan
+      description: |-
+        **Release:** R2  ·  **Access:** Roles: Specialist.
+
+        Draft or edited plan → Active. At most one Active plan per child.
+      x-release: R2
+      x-roles:
+      - Specialist
+      parameters:
+      - name: planId
+        in: path
+        required: true
+        description: Therapy plan id.
+        schema:
+          type: integer
+          format: int32
+          minimum: 1
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Plan'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/plans/{planId}/goals:
+    put:
+      tags:
+      - Plans
+      summary: Edit a plan's goals
+      operationId: updatePlanGoals
+      description: |-
+        **Release:** R2  ·  **Access:** Roles: Specialist.
+
+        FR-26. Replaces the goals of a Suggested or Draft plan (Decision = Edited). Then call `activate`.
+      x-release: R2
+      x-roles:
+      - Specialist
+      parameters:
+      - name: planId
+        in: path
+        required: true
+        description: Therapy plan id.
+        schema:
+          type: integer
+          format: int32
+          minimum: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: array
+              items:
+                $ref: '#/components/schemas/PlanGoalInput'
+              minItems: 1
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Plan'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/plans/{planId}/reject:
+    post:
+      tags:
+      - Plans
+      summary: Reject a suggested plan
+      operationId: rejectPlan
+      description: |-
+        **Release:** R2  ·  **Access:** Roles: Specialist.
+
+        FR-25. Suggested → Cancelled, Decision = Rejected, with a reason.
+      x-release: R2
+      x-roles:
+      - Specialist
+      parameters:
+      - name: planId
+        in: path
+        required: true
+        description: Therapy plan id.
+        schema:
+          type: integer
+          format: int32
+          minimum: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RejectPlanRequest'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Plan'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/children/{childId}/session/today:
+    get:
+      tags:
+      - Sessions
+      summary: Today's session
+      operationId: getTodaySession
+      description: |-
+        **Release:** R2  ·  **Access:** Roles: Parent.
+
+        Returns the Specialist's session for today, or generates one from the Active plan (Origin = Generated). 404 `no_active_plan` when the child has no Active plan.
+      x-release: R2
+      x-roles:
+      - Parent
+      parameters:
+      - name: childId
+        in: path
+        required: true
+        description: Child id.
+        schema:
+          type: integer
+          format: int32
+          minimum: 1
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Session'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/plans/{planId}/sessions:
+    get:
+      tags:
+      - Sessions
+      summary: A plan's sessions
+      operationId: listSessions
+      description: '**Release:** R2  ·  **Access:** Roles: Parent, Specialist.'
+      x-release: R2
+      x-roles:
+      - Parent
+      - Specialist
+      parameters:
+      - name: planId
+        in: path
+        required: true
+        description: Therapy plan id.
+        schema:
+          type: integer
+          format: int32
+          minimum: 1
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Session'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      tags:
+      - Sessions
+      summary: Plan a session
+      operationId: createSession
+      description: |-
+        **Release:** R2  ·  **Access:** Roles: Specialist.
+
+        D39. Ordered activities for a day.
+      x-release: R2
+      x-roles:
+      - Specialist
+      parameters:
+      - name: planId
+        in: path
+        required: true
+        description: Therapy plan id.
+        schema:
+          type: integer
+          format: int32
+          minimum: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateSessionRequest'
+      responses:
+        '201':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Session'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/sessions/{sessionId}/complete:
+    post:
+      tags:
+      - Sessions
+      summary: Complete a session
+      operationId: completeSession
+      description: '**Release:** R2  ·  **Access:** Roles: Parent.'
+      x-release: R2
+      x-roles:
+      - Parent
+      parameters:
+      - name: sessionId
+        in: path
+        required: true
+        description: Practice session id.
+        schema:
+          type: integer
+          format: int32
+          minimum: 1
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Session'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/sessions/{sessionId}/start:
+    post:
+      tags:
+      - Sessions
+      summary: Start a session
+      operationId: startSession
+      description: '**Release:** R2  ·  **Access:** Roles: Parent.'
+      x-release: R2
+      x-roles:
+      - Parent
+      parameters:
+      - name: sessionId
+        in: path
+        required: true
+        description: Practice session id.
+        schema:
+          type: integer
+          format: int32
+          minimum: 1
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Session'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/children/{childId}/agreement:
+    get:
+      tags:
+      - Progress
+      summary: AI vs manual agreement
+      operationId: getAgreement
+      description: |-
+        **Release:** R4  ·  **Access:** Roles: Specialist.
+
+        **Status:** Planned — not in the hackathon build. Design exists; build when the release starts.
+
+        D36. How often the provider's outcome matched the manual mark.
+      x-release: R4
+      x-roles:
+      - Specialist
+      x-status: Planned — not in the hackathon build. Design exists; build when the release starts.
+      parameters:
+      - name: childId
+        in: path
+        required: true
+        description: Child id.
+        schema:
+          type: integer
+          format: int32
+          minimum: 1
+      - in: query
+        name: days
+        schema:
+          type: integer
+          format: int32
+          minimum: 7
+          maximum: 365
+          default: 90
+        description: Window size.
+        required: false
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgreementStats'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/children/{childId}/progress:
+    get:
+      tags:
+      - Progress
+      summary: Child progress
+      operationId: getChildProgress
+      description: |-
+        **Release:** R2  ·  **Access:** Roles: Parent, Specialist.
+
+        FR-36, FR-42. Daily practice, accuracy per sound and position, streak and recent attempts.
+      x-release: R2
+      x-roles:
+      - Parent
+      - Specialist
+      parameters:
+      - name: childId
+        in: path
+        required: true
+        description: Child id.
+        schema:
+          type: integer
+          format: int32
+          minimum: 1
+      - in: query
+        name: days
+        schema:
+          type: integer
+          format: int32
+          minimum: 7
+          maximum: 180
+          default: 30
+        description: Window size.
+        required: false
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChildProgress'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/adaptive-decisions/{decisionId}/decide:
+    post:
+      tags:
+      - Adaptive
+      summary: Approve or decline a pending decision
+      operationId: decideAdaptiveDecision
+      description: |-
+        **Release:** R4  ·  **Access:** Roles: Specialist.
+
+        **Status:** Planned — not in the hackathon build. Design exists; build when the release starts.
+
+        D41. For rules marked `needsSpecialistApproval` on a linked child.
+      x-release: R4
+      x-roles:
+      - Specialist
+      x-status: Planned — not in the hackathon build. Design exists; build when the release starts.
+      parameters:
+      - name: decisionId
+        in: path
+        required: true
+        description: Adaptive decision id.
+        schema:
+          type: integer
+          format: int32
+          minimum: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DecideAdaptiveRequest'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdaptiveDecision'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/plans/{planId}/decisions:
+    get:
+      tags:
+      - Adaptive
+      summary: Adaptive decision log
+      operationId: listAdaptiveDecisions
+      description: |-
+        **Release:** R2  ·  **Access:** Roles: Parent, Specialist.
+
+        FR-41. Every rule that fired, what it saw and what it did.
+      x-release: R2
+      x-roles:
+      - Parent
+      - Specialist
+      parameters:
+      - name: planId
+        in: path
+        required: true
+        description: Therapy plan id.
+        schema:
+          type: integer
+          format: int32
+          minimum: 1
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/AdaptiveDecision'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/specialist/content-items/{itemId}/review:
+    post:
+      tags:
+      - Content review
+      summary: Review a content item
+      operationId: reviewContentItem
+      description: '**Release:** R3  ·  **Access:** Roles: Specialist.'
+      x-release: R3
+      x-roles:
+      - Specialist
+      parameters:
+      - name: itemId
+        in: path
+        required: true
+        description: Content item id.
+        schema:
+          type: integer
+          format: int32
+          minimum: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ContentReviewRequest'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ContentReviewResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/specialist/content-reviews:
+    get:
+      tags:
+      - Content review
+      summary: Content waiting for review
+      operationId: listContentReviews
+      description: |-
+        **Release:** R3  ·  **Access:** Roles: Specialist.
+
+        FR-16. Verified Specialists only (`403 not_verified`).
+      x-release: R3
+      x-roles:
+      - Specialist
+      parameters:
+      - in: query
+        name: status
+        schema:
+          type: string
+          enum:
+          - pending
+          default: pending
+        description: Only `pending` for now.
+        required: false
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ContentReviewItem'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/admin/specialists:
+    get:
+      tags:
+      - Admin · Users
+      summary: Specialists to verify
+      operationId: adminListSpecialists
+      description: '**Release:** R2  ·  **Access:** Roles: Admin.'
+      x-release: R2
+      x-roles:
+      - Admin
+      parameters:
+      - in: query
+        name: status
+        schema:
+          type: string
+          enum:
+          - unverified
+          - verified
+          - all
+          default: unverified
+        description: Filter.
+        required: false
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/AdminSpecialist'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/admin/specialists/{userId}/verify:
+    post:
+      tags:
+      - Admin · Users
+      summary: Verify a Specialist
+      operationId: adminVerifySpecialist
+      description: |-
+        **Release:** R2  ·  **Access:** Roles: Admin.
+
+        FR-05. Errors: `409 already_verified`.
+      x-release: R2
+      x-roles:
+      - Admin
+      parameters:
+      - name: userId
+        in: path
+        required: true
+        description: User id.
+        schema:
+          type: integer
+          format: int32
+          minimum: 1
+      responses:
+        '204':
+          description: Done. No content.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/admin/users:
+    get:
+      tags:
+      - Admin · Users
+      summary: Users
+      operationId: adminListUsers
+      description: '**Release:** R2  ·  **Access:** Roles: Admin.'
+      x-release: R2
+      x-roles:
+      - Admin
+      parameters:
+      - in: query
+        name: role
+        schema:
+          $ref: '#/components/schemas/UserRole'
+        description: Filter by role.
+        required: false
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/AdminUser'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/admin/users/{userId}/activate:
+    post:
+      tags:
+      - Admin · Users
+      summary: Activate a user
+      operationId: adminActivateUser
+      description: '**Release:** R2  ·  **Access:** Roles: Admin.'
+      x-release: R2
+      x-roles:
+      - Admin
+      parameters:
+      - name: userId
+        in: path
+        required: true
+        description: User id.
+        schema:
+          type: integer
+          format: int32
+          minimum: 1
+      responses:
+        '204':
+          description: Done. No content.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/admin/users/{userId}/deactivate:
+    post:
+      tags:
+      - Admin · Users
+      summary: Deactivate a user
+      operationId: adminDeactivateUser
+      description: |-
+        **Release:** R2  ·  **Access:** Roles: Admin.
+
+        FR-08. Takes effect on the user's next request. Errors: `400 cannot_deactivate_self`.
+      x-release: R2
+      x-roles:
+      - Admin
+      parameters:
+      - name: userId
+        in: path
+        required: true
+        description: User id.
+        schema:
+          type: integer
+          format: int32
+          minimum: 1
+      responses:
+        '204':
+          description: Done. No content.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/admin/users/{userId}/permissions:
+    get:
+      tags:
+      - Admin · Users
+      summary: Admin permissions
+      operationId: adminGetPermissions
+      description: |-
+        **Release:** R4  ·  **Access:** Roles: Admin.
+
+        **Status:** Planned — not in the hackathon build. Design exists; build when the release starts.
+
+        ADMIN_PERMISSION table (E47).
+      x-release: R4
+      x-roles:
+      - Admin
+      x-status: Planned — not in the hackathon build. Design exists; build when the release starts.
+      parameters:
+      - name: userId
+        in: path
+        required: true
+        description: User id.
+        schema:
+          type: integer
+          format: int32
+          minimum: 1
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminPermissions'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    put:
+      tags:
+      - Admin · Users
+      summary: Set admin permissions
+      operationId: adminSetPermissions
+      description: |-
+        **Release:** R4  ·  **Access:** Roles: Admin.
+
+        **Status:** Planned — not in the hackathon build. Design exists; build when the release starts.
+      x-release: R4
+      x-roles:
+      - Admin
+      x-status: Planned — not in the hackathon build. Design exists; build when the release starts.
+      parameters:
+      - name: userId
+        in: path
+        required: true
+        description: User id.
+        schema:
+          type: integer
+          format: int32
+          minimum: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AdminPermissions'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminPermissions'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/admin/activities:
+    post:
+      tags:
+      - Admin · Content
+      summary: Create an activity
+      operationId: adminCreateActivity
+      description: '**Release:** R3  ·  **Access:** Roles: Admin.'
+      x-release: R3
+      x-roles:
+      - Admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ActivityRequest'
+      responses:
+        '201':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Activity'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/admin/activities/{activityId}:
+    put:
+      tags:
+      - Admin · Content
+      summary: Update an activity
+      operationId: adminUpdateActivity
+      description: '**Release:** R3  ·  **Access:** Roles: Admin.'
+      x-release: R3
+      x-roles:
+      - Admin
+      parameters:
+      - name: activityId
+        in: path
+        required: true
+        description: Activity id.
+        schema:
+          type: integer
+          format: int32
+          minimum: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ActivityRequest'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Activity'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    delete:
+      tags:
+      - Admin · Content
+      summary: Delete an activity
+      operationId: adminDeleteActivity
+      description: |-
+        **Release:** R3  ·  **Access:** Roles: Admin.
+
+        Errors: `409 activity_in_use` (a session uses it).
+      x-release: R3
+      x-roles:
+      - Admin
+      parameters:
+      - name: activityId
+        in: path
+        required: true
+        description: Activity id.
+        schema:
+          type: integer
+          format: int32
+          minimum: 1
+      responses:
+        '204':
+          description: Done. No content.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/admin/content-items:
+    get:
+      tags:
+      - Admin · Content
+      summary: Content items
+      operationId: adminListContentItems
+      description: '**Release:** R3  ·  **Access:** Roles: Admin.'
+      x-release: R3
+      x-roles:
+      - Admin
+      parameters:
+      - in: query
+        name: soundId
+        schema:
+          type: integer
+          format: int32
+          minimum: 1
+        description: Filter by sound.
+        required: false
+      - in: query
+        name: status
+        schema:
+          $ref: '#/components/schemas/ApprovalStatus'
+        description: Filter by approval.
+        required: false
+      - in: query
+        name: type
+        schema:
+          $ref: '#/components/schemas/ItemType'
+        description: Filter by type.
+        required: false
+      - in: query
+        name: page
+        schema:
+          type: integer
+          format: int32
+          minimum: 1
+          default: 1
+        description: Page number.
+        required: false
+      - in: query
+        name: pageSize
+        schema:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 100
+          default: 25
+        description: Page size.
+        required: false
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ContentItemPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      tags:
+      - Admin · Content
+      summary: Add a content item
+      operationId: adminCreateContentItem
+      description: |-
+        **Release:** R3  ·  **Access:** Roles: Admin.
+
+        New items start Pending and are hidden from children until a Specialist approves them.
+      x-release: R3
+      x-roles:
+      - Admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ContentItemRequest'
+      responses:
+        '201':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminContentItem'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/admin/content-items/{itemId}:
+    get:
+      tags:
+      - Admin · Content
+      summary: Get a content item
+      operationId: adminGetContentItem
+      description: '**Release:** R3  ·  **Access:** Roles: Admin.'
+      x-release: R3
+      x-roles:
+      - Admin
+      parameters:
+      - name: itemId
+        in: path
+        required: true
+        description: Content item id.
+        schema:
+          type: integer
+          format: int32
+          minimum: 1
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminContentItem'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    put:
+      tags:
+      - Admin · Content
+      summary: Update a content item
+      operationId: adminUpdateContentItem
+      description: |-
+        **Release:** R3  ·  **Access:** Roles: Admin.
+
+        Any change sends the item back to Pending review.
+      x-release: R3
+      x-roles:
+      - Admin
+      parameters:
+      - name: itemId
+        in: path
+        required: true
+        description: Content item id.
+        schema:
+          type: integer
+          format: int32
+          minimum: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ContentItemRequest'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminContentItem'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/admin/content-items/{itemId}/audio:
+    post:
+      tags:
+      - Admin · Content
+      summary: Upload the model audio
+      operationId: adminUploadContentAudio
+      description: '**Release:** R3  ·  **Access:** Roles: Admin.'
+      x-release: R3
+      x-roles:
+      - Admin
+      parameters:
+      - name: itemId
+        in: path
+        required: true
+        description: Content item id.
+        schema:
+          type: integer
+          format: int32
+          minimum: 1
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/FileUpload'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminContentItem'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+  /api/admin/content-items/{itemId}/image:
+    post:
+      tags:
+      - Admin · Content
+      summary: Upload the item image
+      operationId: adminUploadContentImage
+      description: '**Release:** R3  ·  **Access:** Roles: Admin.'
+      x-release: R3
+      x-roles:
+      - Admin
+      parameters:
+      - name: itemId
+        in: path
+        required: true
+        description: Content item id.
+        schema:
+          type: integer
+          format: int32
+          minimum: 1
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/FileUpload'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminContentItem'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+  /api/admin/sounds:
+    get:
+      tags:
+      - Admin · Content
+      summary: Sounds
+      operationId: adminListSounds
+      description: '**Release:** R3  ·  **Access:** Roles: Admin.'
+      x-release: R3
+      x-roles:
+      - Admin
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Sound'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      tags:
+      - Admin · Content
+      summary: Add a sound
+      operationId: adminCreateSound
+      description: '**Release:** R3  ·  **Access:** Roles: Admin.'
+      x-release: R3
+      x-roles:
+      - Admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SoundRequest'
+      responses:
+        '201':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Sound'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/admin/sounds/{soundId}:
+    get:
+      tags:
+      - Admin · Content
+      summary: Get a sound
+      operationId: adminGetSound
+      description: '**Release:** R3  ·  **Access:** Roles: Admin.'
+      x-release: R3
+      x-roles:
+      - Admin
+      parameters:
+      - name: soundId
+        in: path
+        required: true
+        description: Target sound id.
+        schema:
+          type: integer
+          format: int32
+          minimum: 1
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Sound'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    put:
+      tags:
+      - Admin · Content
+      summary: Update a sound
+      operationId: adminUpdateSound
+      description: '**Release:** R3  ·  **Access:** Roles: Admin.'
+      x-release: R3
+      x-roles:
+      - Admin
+      parameters:
+      - name: soundId
+        in: path
+        required: true
+        description: Target sound id.
+        schema:
+          type: integer
+          format: int32
+          minimum: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SoundRequest'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Sound'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/admin/sounds/{soundId}/cues:
+    put:
+      tags:
+      - Admin · Content
+      summary: Replace guidance cues
+      operationId: adminSetSoundCues
+      description: '**Release:** R3  ·  **Access:** Roles: Admin.'
+      x-release: R3
+      x-roles:
+      - Admin
+      parameters:
+      - name: soundId
+        in: path
+        required: true
+        description: Target sound id.
+        schema:
+          type: integer
+          format: int32
+          minimum: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SoundCuesRequest'
+      responses:
+        '204':
+          description: Done. No content.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/admin/stories:
+    post:
+      tags:
+      - Admin · Content
+      summary: Create a story
+      operationId: adminCreateStory
+      description: '**Release:** R3  ·  **Access:** Roles: Admin.'
+      x-release: R3
+      x-roles:
+      - Admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StoryRequest'
+      responses:
+        '201':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminStory'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/admin/stories/{storyId}:
+    get:
+      tags:
+      - Admin · Content
+      summary: Get a story for editing
+      operationId: adminGetStory
+      description: '**Release:** R3  ·  **Access:** Roles: Admin.'
+      x-release: R3
+      x-roles:
+      - Admin
+      parameters:
+      - name: storyId
+        in: path
+        required: true
+        description: Story id.
+        schema:
+          type: integer
+          format: int32
+          minimum: 1
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminStory'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    put:
+      tags:
+      - Admin · Content
+      summary: Update a story
+      operationId: adminUpdateStory
+      description: '**Release:** R3  ·  **Access:** Roles: Admin.'
+      x-release: R3
+      x-roles:
+      - Admin
+      parameters:
+      - name: storyId
+        in: path
+        required: true
+        description: Story id.
+        schema:
+          type: integer
+          format: int32
+          minimum: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StoryRequest'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminStory'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    delete:
+      tags:
+      - Admin · Content
+      summary: Delete a story
+      operationId: adminDeleteStory
+      description: |-
+        **Release:** R3  ·  **Access:** Roles: Admin.
+
+        Errors: `409 story_in_use` (an activity uses it).
+      x-release: R3
+      x-roles:
+      - Admin
+      parameters:
+      - name: storyId
+        in: path
+        required: true
+        description: Story id.
+        schema:
+          type: integer
+          format: int32
+          minimum: 1
+      responses:
+        '204':
+          description: Done. No content.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/admin/adaptive-rules:
+    get:
+      tags:
+      - Admin · Insights
+      summary: Adaptive rules (read-only)
+      operationId: adminAdaptiveRules
+      description: '**Release:** R3  ·  **Access:** Roles: Admin.'
+      x-release: R3
+      x-roles:
+      - Admin
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdaptiveRules'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/admin/overview:
+    get:
+      tags:
+      - Admin · Insights
+      summary: Dashboard numbers
+      operationId: adminOverview
+      description: '**Release:** R3  ·  **Access:** Roles: Admin.'
+      x-release: R3
+      x-roles:
+      - Admin
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminOverview'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/notifications:
+    get:
+      tags:
+      - Notifications
+      summary: My notifications
+      operationId: listNotifications
+      description: |-
+        **Release:** R4  ·  **Access:** Roles: Parent, Specialist.
+
+        **Status:** Planned — not in the hackathon build. Design exists; build when the release starts.
+
+        FR-44.
+      x-release: R4
+      x-roles:
+      - Parent
+      - Specialist
+      x-status: Planned — not in the hackathon build. Design exists; build when the release starts.
+      parameters:
+      - in: query
+        name: unreadOnly
+        schema:
+          type: boolean
+          default: false
+        description: Only unread.
+        required: false
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Notification'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/notifications/preferences:
+    get:
+      tags:
+      - Notifications
+      summary: Reminder preferences
+      operationId: getNotificationPreferences
+      description: |-
+        **Release:** R4  ·  **Access:** Roles: Parent, Specialist.
+
+        **Status:** Planned — not in the hackathon build. Design exists; build when the release starts.
+      x-release: R4
+      x-roles:
+      - Parent
+      - Specialist
+      x-status: Planned — not in the hackathon build. Design exists; build when the release starts.
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NotificationPreferences'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    put:
+      tags:
+      - Notifications
+      summary: Update reminder preferences
+      operationId: setNotificationPreferences
+      description: |-
+        **Release:** R4  ·  **Access:** Roles: Parent, Specialist.
+
+        **Status:** Planned — not in the hackathon build. Design exists; build when the release starts.
+      x-release: R4
+      x-roles:
+      - Parent
+      - Specialist
+      x-status: Planned — not in the hackathon build. Design exists; build when the release starts.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NotificationPreferences'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NotificationPreferences'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/notifications/read-all:
+    post:
+      tags:
+      - Notifications
+      summary: Mark all as read
+      operationId: readAllNotifications
+      description: |-
+        **Release:** R4  ·  **Access:** Roles: Parent, Specialist.
+
+        **Status:** Planned — not in the hackathon build. Design exists; build when the release starts.
+      x-release: R4
+      x-roles:
+      - Parent
+      - Specialist
+      x-status: Planned — not in the hackathon build. Design exists; build when the release starts.
+      responses:
+        '204':
+          description: Done. No content.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/notifications/{notificationId}/read:
+    post:
+      tags:
+      - Notifications
+      summary: Mark as read
+      operationId: readNotification
+      description: |-
+        **Release:** R4  ·  **Access:** Roles: Parent, Specialist.
+
+        **Status:** Planned — not in the hackathon build. Design exists; build when the release starts.
+      x-release: R4
+      x-roles:
+      - Parent
+      - Specialist
+      x-status: Planned — not in the hackathon build. Design exists; build when the release starts.
+      parameters:
+      - name: notificationId
+        in: path
+        required: true
+        description: Notification id.
+        schema:
+          type: integer
+          format: int32
+          minimum: 1
+      responses:
+        '204':
+          description: Done. No content.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/video-sessions:
+    get:
+      tags:
+      - Video consultations
+      summary: My video sessions
+      operationId: listVideoSessions
+      description: |-
+        **Release:** R4  ·  **Access:** Roles: Parent, Specialist.
+
+        **Status:** Planned extension (FR-45). Out of the first academic year's scope.
+      x-release: R4
+      x-roles:
+      - Parent
+      - Specialist
+      x-status: Planned extension (FR-45). Out of the first academic year's scope.
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/VideoSession'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      tags:
+      - Video consultations
+      summary: Book a video session
+      operationId: createVideoSession
+      description: |-
+        **Release:** R4  ·  **Access:** Roles: Specialist.
+
+        **Status:** Planned extension (FR-45).
+      x-release: R4
+      x-roles:
+      - Specialist
+      x-status: Planned extension (FR-45).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateVideoSessionRequest'
+      responses:
+        '201':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VideoSession'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/video-sessions/{videoSessionId}/cancel:
+    post:
+      tags:
+      - Video consultations
+      summary: Cancel a video session
+      operationId: cancelVideoSession
+      description: |-
+        **Release:** R4  ·  **Access:** Roles: Parent, Specialist.
+
+        **Status:** Planned extension (FR-45).
+      x-release: R4
+      x-roles:
+      - Parent
+      - Specialist
+      x-status: Planned extension (FR-45).
+      parameters:
+      - name: videoSessionId
+        in: path
+        required: true
+        description: Video session id.
+        schema:
+          type: integer
+          format: int32
+          minimum: 1
+      responses:
+        '204':
+          description: Done. No content.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  responses:
+    BadRequest:
+      description: Invalid input.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ValidationProblemDetails'
+          example:
+            type: https://liplip.app/errors/validation_failed
+            title: validation_failed
+            status: 400
+            detail: One or more fields are invalid.
+            errors:
+              fullName:
+              - The FullName field is required.
+    Unauthorized:
+      description: Missing, invalid or expired token.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+          example:
+            type: https://liplip.app/errors/unauthorized
+            title: unauthorized
+            status: 401
+            detail: Missing, invalid or expired token.
+            traceId: 00-4bf92f35-01
+    Forbidden:
+      description: The caller's role, verification or consent does not allow this.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+          example:
+            type: https://liplip.app/errors/forbidden
+            title: forbidden
+            status: 403
+            detail: The caller's role, verification or consent does not allow this.
+            traceId: 00-4bf92f35-01
+    NotFound:
+      description: Not found, or not visible to the caller.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+          example:
+            type: https://liplip.app/errors/not_found
+            title: not_found
+            status: 404
+            detail: Not found, or not visible to the caller.
+            traceId: 00-4bf92f35-01
+    Conflict:
+      description: The resource's current state does not allow this.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+          example:
+            type: https://liplip.app/errors/invalid_state
+            title: invalid_state
+            status: 409
+            detail: The resource's current state does not allow this.
+            traceId: 00-4bf92f35-01
+    PayloadTooLarge:
+      description: Upload is over the size limit.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+          example:
+            type: https://liplip.app/errors/payload_too_large
+            title: payload_too_large
+            status: 413
+            detail: Upload is over the size limit.
+            traceId: 00-4bf92f35-01
+    UnsupportedMediaType:
+      description: Wrong file type.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+          example:
+            type: https://liplip.app/errors/unsupported_media_type
+            title: unsupported_media_type
+            status: 415
+            detail: Wrong file type.
+            traceId: 00-4bf92f35-01
+    TooManyRequests:
+      description: Too many requests; retry later.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+          example:
+            type: https://liplip.app/errors/too_many_requests
+            title: too_many_requests
+            status: 429
+            detail: Too many requests; retry later.
+            traceId: 00-4bf92f35-01
+  schemas:
+    Account:
+      type: object
+      properties:
+        id:
+          type: integer
+          format: int32
+        firstName:
+          type: string
+        lastName:
+          type: string
+        email:
+          type: string
+          format: email
+        phone:
+          type:
+          - string
+          - 'null'
+        role:
+          $ref: '#/components/schemas/UserRole'
+        governorate:
+          type:
+          - string
+          - 'null'
+        createdAt:
+          type: string
+          format: date-time
+        isVerified:
+          type:
+          - boolean
+          - 'null'
+        specialist:
+          oneOf:
+          - $ref: '#/components/schemas/SpecialistProfile'
+          - type: 'null'
+      required:
+      - id
+      - firstName
+      - lastName
+      - email
+      - role
+      - createdAt
+      example:
+        id: 12
+        firstName: منى
+        lastName: أحمد
+        email: mona@example.com
+        phone: '+201000000000'
+        role: Parent
+        governorate: القليوبية
+        createdAt: '2026-11-20T09:00:00Z'
+        isVerified: null
+        specialist: null
+    Activity:
+      type: object
+      properties:
+        id:
+          type: integer
+          format: int32
+        title:
+          type: string
+        type:
+          oneOf:
+          - $ref: '#/components/schemas/ActivityType'
+          - type: 'null'
+        gameTemplate:
+          oneOf:
+          - $ref: '#/components/schemas/GameTemplate'
+          - type: 'null'
+        instructions:
+          type:
+          - string
+          - 'null'
+        storyId:
+          type:
+          - integer
+          - 'null'
+          format: int32
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ActivityItem'
+      required:
+      - id
+      - title
+      - items
+      example:
+        id: 5
+        title: كلمات أولها س
+        type: Drill
+        gameTemplate: PictureNaming
+        instructions: اسمع الكلمة وقولها مع لبلب
+        storyId: null
+        items:
+        - itemId: 301
+          text: سمكة
+          imageUrl: /api/content/files/301/image.webp
+          audioUrl: null
+          itemOrder: 1
+          soundId: 12
+          itemType: Word
+          position: Initial
+          stage: Word
+          difficulty: Easy
+    ActivityItem:
+      type: object
+      properties:
+        itemId:
+          type: integer
+          format: int32
+        text:
+          type: string
+        imageUrl:
+          type:
+          - string
+          - 'null'
+        audioUrl:
+          type:
+          - string
+          - 'null'
+        itemOrder:
+          type: integer
+          format: int32
+        soundId:
+          type: integer
+          format: int32
+        itemType:
+          oneOf:
+          - $ref: '#/components/schemas/ItemType'
+          - type: 'null'
+        position:
+          oneOf:
+          - $ref: '#/components/schemas/SoundPosition'
+          - type: 'null'
+        stage:
+          oneOf:
+          - $ref: '#/components/schemas/TrainingStage'
+          - type: 'null'
+        difficulty:
+          type:
+          - string
+          - 'null'
+      required:
+      - itemId
+      - text
+      - itemOrder
+      - soundId
+    ActivityRequest:
+      type: object
+      properties:
+        title:
+          type: string
+          maxLength: 200
+        activityType:
+          $ref: '#/components/schemas/ActivityType'
+        gameTemplate:
+          oneOf:
+          - $ref: '#/components/schemas/GameTemplate'
+          - type: 'null'
+        instructions:
+          type:
+          - string
+          - 'null'
+          maxLength: 1000
+        storyId:
+          type:
+          - integer
+          - 'null'
+          format: int32
+        itemIds:
+          type: array
+          items:
+            type: integer
+            format: int32
+            description: Ordered.
+      required:
+      - title
+      - activityType
+      - itemIds
+    ActivityType:
+      type: string
+      enum:
+      - Drill
+      - Game
+      - Story
+      - ParentChild
+      description: Kind of activity.
+    AdaptiveDecision:
+      type: object
+      properties:
+        id:
+          type: integer
+          format: int32
+        planId:
+          type: integer
+          format: int32
+        ruleId:
+          type:
+          - string
+          - 'null'
+        action:
+          type:
+          - string
+          - 'null'
+        inputSnapshot:
+          type:
+          - object
+          - 'null'
+          additionalProperties: true
+        decidedAt:
+          type: string
+          format: date-time
+        triggerAttemptId:
+          type:
+          - integer
+          - 'null'
+          format: int32
+        status:
+          $ref: '#/components/schemas/AdaptiveDecisionStatus'
+          description: Always Applied until R4 adds ADAPTIVE_DECISION.Status.
+      required:
+      - id
+      - planId
+      - decidedAt
+      - status
+      description: One logged decision of the rule-based adaptive engine (FR-39..41).
+      example:
+        id: 77
+        planId: 14
+        ruleId: R2_LOW_ACCURACY
+        action: RepeatPosition
+        inputSnapshot:
+          window: 10
+          accuracy: 0.4
+          position: Medial
+        decidedAt: '2026-11-28T17:10:00Z'
+        triggerAttemptId: 512
+        status: Applied
+    AdaptiveDecisionStatus:
+      type: string
+      enum:
+      - Applied
+      - PendingApproval
+      - Declined
+      description: Applied = executed automatically; PendingApproval = waits for the linked Specialist (planned); Declined
+        = the Specialist declined it.
+    AdaptiveRule:
+      type: object
+      properties:
+        id:
+          type: string
+        actions:
+          type: string
+        minimumAttempts:
+          type: integer
+          format: int32
+        accuracyBelow:
+          type:
+          - number
+          - 'null'
+        correctStreak:
+          type:
+          - integer
+          - 'null'
+          format: int32
+        usesGoalMastery:
+          type: boolean
+        needsSpecialistApproval:
+          type: boolean
+        triggered30Days:
+          type: integer
+          format: int32
+        lastTriggeredAt:
+          type:
+          - string
+          - 'null'
+          format: date-time
+      required:
+      - id
+      - actions
+      - minimumAttempts
+      - usesGoalMastery
+      - needsSpecialistApproval
+      - triggered30Days
+    AdaptiveRules:
+      type: object
+      properties:
+        windowSize:
+          type: integer
+          format: int32
+        rules:
+          type: array
+          items:
+            $ref: '#/components/schemas/AdaptiveRule'
+      required:
+      - windowSize
+      - rules
+    AddGuardianRequest:
+      type: object
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 254
+        relation:
+          $ref: '#/components/schemas/ParentRelation'
+      required:
+      - email
+      - relation
+      description: Links a second parent or guardian who already has a parent account (FR-04).
+      example:
+        email: hassan@example.com
+        relation: Father
+    AdminContentItem:
+      type: object
+      properties:
+        id:
+          type: integer
+          format: int32
+        soundId:
+          type: integer
+          format: int32
+        adminId:
+          type:
+          - integer
+          - 'null'
+          format: int32
+        text:
+          type: string
+        itemType:
+          $ref: '#/components/schemas/ItemType'
+        position:
+          oneOf:
+          - $ref: '#/components/schemas/SoundPosition'
+          - type: 'null'
+        stage:
+          oneOf:
+          - $ref: '#/components/schemas/TrainingStage'
+          - type: 'null'
+        difficulty:
+          type:
+          - string
+          - 'null'
+        imageUrl:
+          type:
+          - string
+          - 'null'
+        audioUrl:
+          type:
+          - string
+          - 'null'
+        approvalStatus:
+          $ref: '#/components/schemas/ApprovalStatus'
+      required:
+      - id
+      - soundId
+      - text
+      - itemType
+      - approvalStatus
+    AdminOverview:
+      type: object
+      properties:
+        parents:
+          type: integer
+          format: int32
+        parentsToday:
+          type: integer
+          format: int32
+        children:
+          type: integer
+          format: int32
+        childrenActiveWeek:
+          type: integer
+          format: int32
+        specialistsVerified:
+          type: integer
+          format: int32
+        specialistsPending:
+          type: integer
+          format: int32
+        contentItems:
+          type: integer
+          format: int32
+        contentPending:
+          type: integer
+          format: int32
+        dailySessions:
+          type: array
+          items:
+            $ref: '#/components/schemas/DailyCount'
+      required:
+      - parents
+      - parentsToday
+      - children
+      - childrenActiveWeek
+      - specialistsVerified
+      - specialistsPending
+      - contentItems
+      - contentPending
+      - dailySessions
+    AdminPermissions:
+      type: object
+      properties:
+        permissions:
+          type: array
+          items:
+            type: string
+      required:
+      - permissions
+      example:
+        permissions:
+        - ManageContent
+        - VerifySpecialists
+        - ManageUsers
+    AdminSpecialist:
+      type: object
+      properties:
+        id:
+          type: integer
+          format: int32
+        name:
+          type: string
+        email:
+          type: string
+          format: email
+        licenseNo:
+          type:
+          - string
+          - 'null'
+        specialty:
+          type:
+          - string
+          - 'null'
+        workplace:
+          type:
+          - string
+          - 'null'
+        createdAt:
+          type: string
+          format: date-time
+        isActive:
+          type: boolean
+        verifiedAt:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        licenseDocumentUrl:
+          type:
+          - string
+          - 'null'
+      required:
+      - id
+      - name
+      - email
+      - createdAt
+      - isActive
+    AdminStory:
+      type: object
+      properties:
+        id:
+          type: integer
+          format: int32
+        title:
+          type: string
+        storyType:
+          type:
+          - string
+          - 'null'
+        scenes:
+          type: array
+          items:
+            $ref: '#/components/schemas/SceneInput'
+      required:
+      - id
+      - title
+      - scenes
+    AdminUser:
+      type: object
+      properties:
+        id:
+          type: integer
+          format: int32
+        name:
+          type: string
+        email:
+          type: string
+          format: email
+        role:
+          $ref: '#/components/schemas/UserRole'
+        isActive:
+          type: boolean
+        createdAt:
+          type: string
+          format: date-time
+      required:
+      - id
+      - name
+      - email
+      - role
+      - isActive
+      - createdAt
+    AgreementStats:
+      type: object
+      properties:
+        decided:
+          type: integer
+          format: int32
+        agreed:
+          type: integer
+          format: int32
+        agreementRate:
+          type:
+          - number
+          - 'null'
+        cohensKappa:
+          type:
+          - number
+          - 'null'
+        from:
+          type: string
+          format: date
+        to:
+          type: string
+          format: date
+      required:
+      - decided
+      - agreed
+      - from
+      - to
+      description: 'Planned (R4, D36): how often the speech provider agreed with manual marks.'
+    ApprovalStatus:
+      type: string
+      enum:
+      - Pending
+      - Approved
+      - Rejected
+      description: Content approval. Only Approved items are shown to children (FR-16).
+    Assessment:
+      type: object
+      properties:
+        id:
+          type: integer
+          format: int32
+        childId:
+          type: integer
+          format: int32
+        type:
+          $ref: '#/components/schemas/AssessmentType'
+        status:
+          $ref: '#/components/schemas/AssessmentStatus'
+        startedAt:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        completedAt:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AssessmentItem'
+      required:
+      - id
+      - childId
+      - type
+      - status
+      - items
+      example:
+        id: 21
+        childId: 7
+        type: Baseline
+        status: InProgress
+        startedAt: '2026-11-26T16:00:00Z'
+        completedAt: null
+        items:
+        - itemId: 301
+          text: سمكة
+          imageUrl: /api/content/files/301/image.webp
+          audioUrl: null
+          soundId: 12
+          letter: س
+          position: Initial
+          attemptId: null
+          outcome: null
+    AssessmentItem:
+      type: object
+      properties:
+        itemId:
+          type: integer
+          format: int32
+        text:
+          type: string
+        imageUrl:
+          type:
+          - string
+          - 'null'
+        audioUrl:
+          type:
+          - string
+          - 'null'
+        soundId:
+          type: integer
+          format: int32
+        letter:
+          type: string
+        position:
+          $ref: '#/components/schemas/SoundPosition'
+        attemptId:
+          type:
+          - integer
+          - 'null'
+          format: int32
+          description: Set once the child has recorded this item.
+        outcome:
+          oneOf:
+          - $ref: '#/components/schemas/AttemptOutcome'
+          - type: 'null'
+      required:
+      - itemId
+      - text
+      - soundId
+      - letter
+      - position
+    AssessmentStatus:
+      type: string
+      enum:
+      - InProgress
+      - Completed
+      description: Assessment status.
+    AssessmentType:
+      type: string
+      enum:
+      - Baseline
+      - FollowUp
+      description: Assessment type.
+    Attempt:
+      type: object
+      properties:
+        id:
+          type: integer
+          format: int32
+        childId:
+          type: integer
+          format: int32
+        childName:
+          type: string
+        itemId:
+          type: integer
+          format: int32
+        itemText:
+          type: string
+        itemImageUrl:
+          type:
+          - string
+          - 'null'
+        targetSound:
+          type: string
+        position:
+          oneOf:
+          - $ref: '#/components/schemas/SoundPosition'
+          - type: 'null'
+        recordedAt:
+          type: string
+          format: date-time
+        outcome:
+          oneOf:
+          - $ref: '#/components/schemas/AttemptOutcome'
+          - type: 'null'
+        outcomeSource:
+          oneOf:
+          - $ref: '#/components/schemas/OutcomeSource'
+          - type: 'null'
+        confidence:
+          type:
+          - number
+          - 'null'
+        provider:
+          type:
+          - string
+          - 'null'
+        isDevMock:
+          type: boolean
+        markedOutcome:
+          oneOf:
+          - $ref: '#/components/schemas/AttemptOutcome'
+          - type: 'null'
+        markedBy:
+          type:
+          - string
+          - 'null'
+        markedAt:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        durationSec:
+          type:
+          - number
+          - 'null'
+        lipAperture:
+          type:
+          - number
+          - 'null'
+        lipRounding:
+          type:
+          - number
+          - 'null'
+        jawOpening:
+          type:
+          - number
+          - 'null'
+        audioUrl:
+          type:
+          - string
+          - 'null'
+          description: Authenticated URL of the recording, or null.
+        sessionId:
+          type:
+          - integer
+          - 'null'
+          format: int32
+        assessmentId:
+          type:
+          - integer
+          - 'null'
+          format: int32
+      required:
+      - id
+      - childId
+      - childName
+      - itemId
+      - itemText
+      - targetSound
+      - recordedAt
+      - isDevMock
+      description: '`outcome` is the final result; null while the attempt waits for a mark.'
+      example:
+        id: 501
+        childId: 7
+        childName: ليلى
+        itemId: 301
+        itemText: سمكة
+        itemImageUrl: /api/content/files/301/image.webp
+        targetSound: س
+        position: Initial
+        recordedAt: '2026-11-27T17:02:00Z'
+        outcome: null
+        outcomeSource: null
+        confidence: 0.42
+        provider: Gemini
+        isDevMock: false
+        markedOutcome: null
+        markedBy: null
+        markedAt: null
+        durationSec: 1.6
+        lipAperture: 0.31
+        lipRounding: 0.12
+        jawOpening: 0.27
+        audioUrl: /api/attempts/501/audio
+        sessionId: 90
+        assessmentId: null
+    AttemptOutcome:
+      type: string
+      enum:
+      - Correct
+      - Incorrect
+      description: Final outcome of an attempt.
+    AttemptResult:
+      type: object
+      properties:
+        attemptId:
+          type: integer
+          format: int32
+        result:
+          $ref: '#/components/schemas/AttemptResultStatus'
+        confidence:
+          type: number
+          minimum: 0
+          maximum: 1
+        provider:
+          type: string
+          description: e.g. Gemini, Manual.
+        needsManualMark:
+          type: boolean
+        isDevMock:
+          type: boolean
+          description: True only in Development when the DEV MOCK provider answered. The UI must show a DEV MOCK badge.
+      required:
+      - attemptId
+      - result
+      - confidence
+      - provider
+      - needsManualMark
+      - isDevMock
+      description: What the child's screen needs right after recording.
+      example:
+        attemptId: 501
+        result: Correct
+        confidence: 0.91
+        provider: Gemini
+        needsManualMark: false
+        isDevMock: false
+    AttemptResultStatus:
+      type: string
+      enum:
+      - Correct
+      - Incorrect
+      - Pending
+      description: What the child's screen shows right after recording. Pending = a parent or the Specialist will listen and
+        mark it (FR-35).
+    AttemptUpload:
+      type: object
+      properties:
+        audio:
+          type: string
+          contentMediaType: audio/wav
+          description: WAV, PCM 16-bit, 16 kHz, mono. Max 5 MB, max 15 s.
+        itemId:
+          type: integer
+          format: int32
+        sessionId:
+          type:
+          - integer
+          - 'null'
+          format: int32
+          description: Exactly one of sessionId or assessmentId.
+        assessmentId:
+          type:
+          - integer
+          - 'null'
+          format: int32
+          description: Exactly one of sessionId or assessmentId.
+        lipAperture:
+          type:
+          - number
+          - 'null'
+          minimum: 0
+          maximum: 10
+          description: In-browser MediaPipe measurement (FR-33). Video never leaves the device.
+        lipRounding:
+          type:
+          - number
+          - 'null'
+          minimum: 0
+          maximum: 10
+        jawOpening:
+          type:
+          - number
+          - 'null'
+          minimum: 0
+          maximum: 10
+      required:
+      - audio
+      - itemId
+      description: multipart/form-data body of an attempt upload.
+    AuthResponse:
+      type: object
+      properties:
+        token:
+          type: string
+          description: 'JWT access token. Send it as `Authorization: Bearer <token>`.'
+        expiresAt:
+          type: string
+          format: date-time
+        user:
+          $ref: '#/components/schemas/User'
+      required:
+      - token
+      - expiresAt
+      - user
+      example:
+        token: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
+        expiresAt: '2026-12-02T10:00:00Z'
+        user:
+          id: 12
+          firstName: منى
+          lastName: أحمد
+          email: mona@example.com
+          role: Parent
+          isVerified: null
+    BaselineProfileEntry:
+      type: object
+      properties:
+        soundId:
+          type: integer
+          format: int32
+        letter:
+          type: string
+        position:
+          $ref: '#/components/schemas/SoundPosition'
+        attempts:
+          type: integer
+          format: int32
+        correct:
+          type: integer
+          format: int32
+        incorrect:
+          type: integer
+          format: int32
+        pending:
+          type: integer
+          format: int32
+        accuracy:
+          type:
+          - number
+          - 'null'
+          minimum: 0
+          maximum: 1
+      required:
+      - soundId
+      - letter
+      - position
+      - attempts
+      - correct
+      - incorrect
+      - pending
+      example:
+        soundId: 12
+        letter: س
+        position: Initial
+        attempts: 3
+        correct: 1
+        incorrect: 2
+        pending: 0
+        accuracy: 0.33
+    ChangePasswordRequest:
+      type: object
+      properties:
+        currentPassword:
+          type: string
+          format: password
+          maxLength: 128
+        newPassword:
+          type: string
+          format: password
+          minLength: 8
+          maxLength: 128
+      required:
+      - currentPassword
+      - newPassword
+    Child:
+      type: object
+      properties:
+        id:
+          type: integer
+          format: int32
+        fullName:
+          type: string
+        birthDate:
+          type: string
+          format: date
+        ageYears:
+          type: integer
+          format: int32
+        ageMonths:
+          type: integer
+          format: int32
+          description: Months after the full years.
+        gender:
+          oneOf:
+          - $ref: '#/components/schemas/Gender'
+          - type: 'null'
+        dialect:
+          type:
+          - string
+          - 'null'
+        avatarId:
+          type:
+          - integer
+          - 'null'
+          format: int32
+          minimum: 1
+          maximum: 12
+        relation:
+          oneOf:
+          - $ref: '#/components/schemas/ParentRelation'
+          - type: 'null'
+        specialist:
+          oneOf:
+          - $ref: '#/components/schemas/LinkedSpecialist'
+          - type: 'null'
+        hasPracticeConsent:
+          type: boolean
+          description: True when an active Practice consent exists. Child mode is blocked without it (F55).
+      required:
+      - id
+      - fullName
+      - birthDate
+      - ageYears
+      - ageMonths
+      - hasPracticeConsent
+      description: A child profile. Children have no credentials (Child Profile Only). `relation` is the calling parent's
+        relation; null for a Specialist.
+      example:
+        id: 7
+        fullName: ليلى حسن
+        birthDate: '2020-05-14'
+        ageYears: 6
+        ageMonths: 6
+        gender: Female
+        dialect: Egyptian
+        avatarId: 3
+        relation: Mother
+        specialist:
+          id: 31
+          name: د. سارة محمود
+          linkStatus: Active
+          linkedAt: '2026-11-25T12:00:00Z'
+        hasPracticeConsent: true
+    ChildProgress:
+      type: object
+      properties:
+        from:
+          type: string
+          format: date
+        to:
+          type: string
+          format: date
+        daily:
+          type: array
+          items:
+            $ref: '#/components/schemas/DailyProgress'
+        bySoundPosition:
+          type: array
+          items:
+            $ref: '#/components/schemas/SoundPositionProgress'
+        totals:
+          $ref: '#/components/schemas/ProgressTotals'
+        streak:
+          $ref: '#/components/schemas/PracticeStreak'
+        recent:
+          type: array
+          items:
+            $ref: '#/components/schemas/RecentAttempt'
+      required:
+      - from
+      - to
+      - daily
+      - bySoundPosition
+      - totals
+      - streak
+      - recent
+      description: '`from`/`to` are inclusive UTC dates. Streak uses all history.'
+      example:
+        from: '2026-11-02'
+        to: '2026-12-01'
+        daily:
+        - date: '2026-12-01'
+          attempts: 18
+          correct: 12
+          incorrect: 4
+          pending: 2
+          practiceSeconds: 540
+        bySoundPosition:
+        - soundId: 12
+          letter: س
+          position: Initial
+          attempts: 40
+          correct: 31
+          incorrect: 9
+          accuracy: 0.78
+          trend: 0.06
+        totals:
+          attempts: 120
+          decided: 112
+          accuracy: 0.74
+          pendingMarks: 8
+          activeDays: 17
+        streak:
+          current: 5
+          best: 9
+        recent:
+        - attemptId: 501
+          itemText: سمكة
+          letter: س
+          position: Initial
+          outcome: Correct
+          outcomeSource: API
+          recordedAt: '2026-12-01T17:02:00Z'
+    Consent:
+      type: object
+      properties:
+        id:
+          type: integer
+          format: int32
+        type:
+          $ref: '#/components/schemas/ConsentType'
+        formVersion:
+          type: string
+        grantedAt:
+          type: string
+          format: date-time
+        revokedAt:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        grantedBy:
+          type: string
+          description: Name of the guardian who granted it.
+        isActive:
+          type: boolean
+      required:
+      - id
+      - type
+      - formVersion
+      - grantedAt
+      - grantedBy
+      - isActive
+      example:
+        id: 4
+        type: Practice
+        formVersion: 2026-11
+        grantedAt: '2026-11-20T09:05:00Z'
+        revokedAt: null
+        grantedBy: منى أحمد
+        isActive: true
+    ConsentType:
+      type: string
+      enum:
+      - Practice
+      - Research
+      description: Practice = storing recordings and lip/jaw measurements (required before any attempt, FR-10). Research =
+        including recordings in the research dataset (optional, FR-13).
+    ContentCard:
+      type: object
+      properties:
+        itemId:
+          type: integer
+          format: int32
+        text:
+          type: string
+        imageUrl:
+          type:
+          - string
+          - 'null'
+        audioUrl:
+          type:
+          - string
+          - 'null'
+      required:
+      - itemId
+      - text
+      description: 'Smallest unit shown to a child: a picture, the model audio and the text.'
+      example:
+        itemId: 301
+        text: سمكة
+        imageUrl: /api/content/files/301/image.webp
+        audioUrl: /api/content/files/301/audio.mp3
+    ContentItemPage:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AdminContentItem'
+        page:
+          type: integer
+          format: int32
+        pageSize:
+          type: integer
+          format: int32
+        total:
+          type: integer
+          format: int32
+      required:
+      - items
+      - page
+      - pageSize
+      - total
+    ContentItemRequest:
+      type: object
+      properties:
+        soundId:
+          type: integer
+          format: int32
+        text:
+          type: string
+          maxLength: 200
+        itemType:
+          $ref: '#/components/schemas/ItemType'
+        position:
+          oneOf:
+          - $ref: '#/components/schemas/SoundPosition'
+          - type: 'null'
+        stage:
+          oneOf:
+          - $ref: '#/components/schemas/TrainingStage'
+          - type: 'null'
+        difficulty:
+          type:
+          - string
+          - 'null'
+          maxLength: 20
+      required:
+      - soundId
+      - text
+      - itemType
+      example:
+        soundId: 12
+        text: سحابة
+        itemType: Word
+        position: Initial
+        stage: Word
+        difficulty: Easy
+    ContentReviewItem:
+      type: object
+      properties:
+        itemId:
+          type: integer
+          format: int32
+        soundId:
+          type: integer
+          format: int32
+        letter:
+          type: string
+        type:
+          oneOf:
+          - $ref: '#/components/schemas/ItemType'
+          - type: 'null'
+        position:
+          oneOf:
+          - $ref: '#/components/schemas/SoundPosition'
+          - type: 'null'
+        text:
+          type: string
+        image:
+          type:
+          - string
+          - 'null'
+        audio:
+          type:
+          - string
+          - 'null'
+        previousDecision:
+          oneOf:
+          - $ref: '#/components/schemas/ReviewDecision'
+          - type: 'null'
+        reviewedAt:
+          type:
+          - string
+          - 'null'
+          format: date-time
+      required:
+      - itemId
+      - soundId
+      - letter
+      - text
+    ContentReviewRequest:
+      type: object
+      properties:
+        decision:
+          $ref: '#/components/schemas/ReviewDecision'
+        note:
+          type:
+          - string
+          - 'null'
+          maxLength: 500
+          description: Required when decision is RequestChange or Reject. Needs the new CONTENT_REVIEW.Note column (see README).
+      required:
+      - decision
+      example:
+        decision: RequestChange
+        note: الصورة محتاجة توضح الكرسي أكتر
+    ContentReviewResult:
+      type: object
+      properties:
+        itemId:
+          type: integer
+          format: int32
+        decision:
+          $ref: '#/components/schemas/ReviewDecision'
+        approvalStatus:
+          $ref: '#/components/schemas/ApprovalStatus'
+        reviewedAt:
+          type: string
+          format: date-time
+      required:
+      - itemId
+      - decision
+      - approvalStatus
+      - reviewedAt
+    CreateAssessmentRequest:
+      type: object
+      properties:
+        type:
+          $ref: '#/components/schemas/AssessmentType'
+        soundIds:
+          type:
+          - array
+          - 'null'
+          items:
+            type: integer
+            format: int32
+            description: Limit the assessment to these sounds. Omit to pick by the child's age.
+      required:
+      - type
+      example:
+        type: Baseline
+        soundIds:
+        - 10
+        - 12
+    CreateChildRequest:
+      type: object
+      properties:
+        fullName:
+          type: string
+          minLength: 2
+          maxLength: 100
+        birthDate:
+          type: string
+          format: date
+        relation:
+          $ref: '#/components/schemas/ParentRelation'
+        gender:
+          oneOf:
+          - $ref: '#/components/schemas/Gender'
+          - type: 'null'
+        dialect:
+          type:
+          - string
+          - 'null'
+          maxLength: 50
+        avatarId:
+          type:
+          - integer
+          - 'null'
+          format: int32
+          minimum: 1
+          maximum: 12
+      required:
+      - fullName
+      - birthDate
+      - relation
+      description: Creates a child and links the calling parent to it (FR-03).
+      example:
+        fullName: ليلى حسن
+        birthDate: '2020-05-14'
+        relation: Mother
+        gender: Female
+        dialect: Egyptian
+        avatarId: 3
+    CreatePlanRequest:
+      type: object
+      properties:
+        goals:
+          type: array
+          items:
+            $ref: '#/components/schemas/PlanGoalInput'
+          minItems: 1
+      required:
+      - goals
+      example:
+        goals:
+        - goalNo: 1
+          soundId: 12
+          position: Initial
+          stage: Word
+          masteryThreshold: 0.8
+    CreateSessionRequest:
+      type: object
+      properties:
+        date:
+          type: string
+          format: date
+        activityIds:
+          type: array
+          items:
+            type: integer
+            format: int32
+          minItems: 1
+          description: Ordered.
+      required:
+      - date
+      - activityIds
+      example:
+        date: '2026-12-02'
+        activityIds:
+        - 5
+        - 8
+        - 11
+    CreateVideoSessionRequest:
+      type: object
+      properties:
+        childId:
+          type: integer
+          format: int32
+        scheduledAt:
+          type: string
+          format: date-time
+        durationMin:
+          type: integer
+          format: int32
+          minimum: 10
+          maximum: 90
+      required:
+      - childId
+      - scheduledAt
+      - durationMin
+    DailyCount:
+      type: object
+      properties:
+        date:
+          type: string
+          format: date
+        count:
+          type: integer
+          format: int32
+      required:
+      - date
+      - count
+    DailyProgress:
+      type: object
+      properties:
+        date:
+          type: string
+          format: date
+        attempts:
+          type: integer
+          format: int32
+        correct:
+          type: integer
+          format: int32
+        incorrect:
+          type: integer
+          format: int32
+        pending:
+          type: integer
+          format: int32
+        practiceSeconds:
+          type: number
+      required:
+      - date
+      - attempts
+      - correct
+      - incorrect
+      - pending
+      - practiceSeconds
+    DecideAdaptiveRequest:
+      type: object
+      properties:
+        approve:
+          type: boolean
+        reason:
+          type:
+          - string
+          - 'null'
+          maxLength: 200
+      required:
+      - approve
+    ExploreLetter:
+      type: object
+      properties:
+        soundId:
+          type: integer
+          format: int32
+        letter:
+          type: string
+        words:
+          type: array
+          items:
+            $ref: '#/components/schemas/ExploreWord'
+      required:
+      - soundId
+      - letter
+      - words
+      description: 'Explore Alphabet: no scores and no therapy data (FR-43).'
+      example:
+        soundId: 12
+        letter: س
+        words:
+        - itemId: 301
+          text: سمكة
+          imageUrl: /api/content/files/301/image.webp
+          audioUrl: null
+          position: Initial
+        - itemId: 302
+          text: كرسي
+          imageUrl: /api/content/files/302/image.webp
+          audioUrl: null
+          position: Medial
+        - itemId: 303
+          text: جرس
+          imageUrl: /api/content/files/303/image.webp
+          audioUrl: null
+          position: Final
+    ExploreWord:
+      type: object
+      properties:
+        itemId:
+          type: integer
+          format: int32
+        text:
+          type: string
+        imageUrl:
+          type:
+          - string
+          - 'null'
+        audioUrl:
+          type:
+          - string
+          - 'null'
+        position:
+          oneOf:
+          - $ref: '#/components/schemas/SoundPosition'
+          - type: 'null'
+      required:
+      - itemId
+      - text
+    FileUpload:
+      type: object
+      properties:
+        file:
+          type: string
+          contentMediaType: application/octet-stream
+          description: 'Image: PNG/WebP/JPEG ≤ 2 MB. Audio: MP3/WAV ≤ 5 MB.'
+      required:
+      - file
+    ForgotPasswordRequest:
+      type: object
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 254
+      required:
+      - email
+    GameTemplate:
+      type: string
+      enum:
+      - MemoryCards
+      - Puzzle
+      - PictureNaming
+      - ListenAndChoose
+      - TurnTaking
+      description: Game or activity template used to render an activity.
+    Gender:
+      type: string
+      enum:
+      - Male
+      - Female
+      description: Child gender.
+    GoalStatus:
+      type: string
+      enum:
+      - Active
+      - Mastered
+      description: Plan goal status.
+    GrantConsentRequest:
+      type: object
+      properties:
+        type:
+          $ref: '#/components/schemas/ConsentType'
+        formVersion:
+          type: string
+          maxLength: 20
+          description: Version of the consent text the parent read.
+      required:
+      - type
+      - formVersion
+      example:
+        type: Practice
+        formVersion: 2026-11
+    HealthResponse:
+      type: object
+      properties:
+        status:
+          type: string
+          enum:
+          - ok
+        version:
+          type: string
+        time:
+          type: string
+          format: date-time
+      required:
+      - status
+      - version
+      - time
+      example:
+        status: ok
+        version: 1.0.0
+        time: '2026-12-01T10:00:00Z'
+    ItemType:
+      type: string
+      enum:
+      - Syllable
+      - Word
+      - Sentence
+      description: Kind of content item.
+    LinkCode:
+      type: object
+      properties:
+        code:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+      required:
+      - code
+      - createdAt
+      example:
+        code: LIP-4821
+        createdAt: '2026-11-20T09:00:00Z'
+    LinkStatus:
+      type: string
+      enum:
+      - Pending
+      - Active
+      - Ended
+      description: State of the child–Specialist link (SUPERVISES).
+    LinkedSpecialist:
+      type: object
+      properties:
+        id:
+          type: integer
+          format: int32
+        name:
+          type: string
+        linkStatus:
+          $ref: '#/components/schemas/LinkStatus'
+        linkedAt:
+          type:
+          - string
+          - 'null'
+          format: date-time
+      required:
+      - id
+      - name
+      - linkStatus
+      example:
+        id: 31
+        name: د. سارة محمود
+        linkStatus: Active
+        linkedAt: '2026-11-25T12:00:00Z'
+    LoginRequest:
+      type: object
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 254
+        password:
+          type: string
+          format: password
+          maxLength: 128
+      required:
+      - email
+      - password
+      example:
+        email: mona@example.com
+        password: S3cure-pass
+    MarkAttemptRequest:
+      type: object
+      properties:
+        outcome:
+          $ref: '#/components/schemas/AttemptOutcome'
+      required:
+      - outcome
+      example:
+        outcome: Correct
+    MemoryGame:
+      type: object
+      properties:
+        cards:
+          type: array
+          items:
+            $ref: '#/components/schemas/ContentCard'
+      required:
+      - cards
+      description: Cards to duplicate and shuffle on the client.
+    Notification:
+      type: object
+      properties:
+        id:
+          type: integer
+          format: int32
+        type:
+          $ref: '#/components/schemas/NotificationType'
+        title:
+          type: string
+        body:
+          type:
+          - string
+          - 'null'
+        childId:
+          type:
+          - integer
+          - 'null'
+          format: int32
+        createdAt:
+          type: string
+          format: date-time
+        readAt:
+          type:
+          - string
+          - 'null'
+          format: date-time
+      required:
+      - id
+      - type
+      - title
+      - createdAt
+    NotificationPreferences:
+      type: object
+      properties:
+        practiceReminders:
+          type: boolean
+        reminderTime:
+          type:
+          - string
+          - 'null'
+          pattern: ^\d{2}:\d{2}$
+          description: Local time HH:mm.
+        email:
+          type: boolean
+        push:
+          type: boolean
+      required:
+      - practiceReminders
+      - email
+      - push
+    NotificationType:
+      type: string
+      enum:
+      - PracticeReminder
+      - PendingMark
+      - PlanSuggested
+      - LinkRequest
+      - LinkAccepted
+      - ContentReviewed
+      description: Notification kind (planned, FR-44).
+    OutcomeSource:
+      type: string
+      enum:
+      - API
+      - Manual
+      description: 'Who decided the final outcome: the speech provider or a person.'
+    ParentRelation:
+      type: string
+      enum:
+      - Mother
+      - Father
+      - Guardian
+      description: The parent's relation to the child.
+    Plan:
+      type: object
+      properties:
+        id:
+          type: integer
+          format: int32
+        childId:
+          type: integer
+          format: int32
+        status:
+          $ref: '#/components/schemas/PlanStatus'
+        source:
+          $ref: '#/components/schemas/PlanSource'
+        createdAt:
+          type: string
+          format: date-time
+        assessmentId:
+          type:
+          - integer
+          - 'null'
+          format: int32
+        specialistName:
+          type:
+          - string
+          - 'null'
+        decision:
+          oneOf:
+          - $ref: '#/components/schemas/PlanDecision'
+          - type: 'null'
+        decidedAt:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        decisionReason:
+          type:
+          - string
+          - 'null'
+        goals:
+          type: array
+          items:
+            $ref: '#/components/schemas/PlanGoal'
+      required:
+      - id
+      - childId
+      - status
+      - source
+      - createdAt
+      - goals
+      example:
+        id: 14
+        childId: 7
+        status: Suggested
+        source: Suggested
+        createdAt: '2026-11-26T16:30:00Z'
+        assessmentId: 21
+        specialistName: د. سارة محمود
+        decision: null
+        decidedAt: null
+        decisionReason: null
+        goals:
+        - goalNo: 1
+          soundId: 12
+          letter: س
+          position: Initial
+          stage: Word
+          masteryThreshold: 0.8
+          goalStatus: Active
+    PlanDecision:
+      type: string
+      enum:
+      - Accepted
+      - Edited
+      - Rejected
+      description: The Specialist's decision on a suggested plan.
+    PlanGoal:
+      type: object
+      properties:
+        goalNo:
+          type: integer
+          format: int32
+        soundId:
+          type: integer
+          format: int32
+        letter:
+          type: string
+        position:
+          $ref: '#/components/schemas/SoundPosition'
+        stage:
+          $ref: '#/components/schemas/TrainingStage'
+        masteryThreshold:
+          type: number
+        goalStatus:
+          $ref: '#/components/schemas/GoalStatus'
+      required:
+      - goalNo
+      - soundId
+      - letter
+      - position
+      - stage
+      - masteryThreshold
+      - goalStatus
+    PlanGoalInput:
+      type: object
+      properties:
+        goalNo:
+          type: integer
+          format: int32
+          minimum: 1
+        soundId:
+          type: integer
+          format: int32
+        position:
+          $ref: '#/components/schemas/SoundPosition'
+        stage:
+          $ref: '#/components/schemas/TrainingStage'
+        masteryThreshold:
+          type: number
+          minimum: 0
+          maximum: 1
+          description: e.g. 0.8 = 80%.
+      required:
+      - goalNo
+      - soundId
+      - position
+      - stage
+      - masteryThreshold
+      example:
+        goalNo: 1
+        soundId: 12
+        position: Initial
+        stage: Word
+        masteryThreshold: 0.8
+    PlanSource:
+      type: string
+      enum:
+      - Pathway
+      - Suggested
+      - Specialist
+      description: Pathway = initial pathway for an unlinked child; Suggested = generated from an assessment for a linked
+        child; Specialist = built by hand.
+    PlanStatus:
+      type: string
+      enum:
+      - Draft
+      - Suggested
+      - Active
+      - Completed
+      - Cancelled
+      description: Therapy plan status. At most one Active plan per child.
+    PracticeStreak:
+      type: object
+      properties:
+        current:
+          type: integer
+          format: int32
+        best:
+          type: integer
+          format: int32
+      required:
+      - current
+      - best
+    ProblemDetails:
+      type: object
+      properties:
+        type:
+          type:
+          - string
+          - 'null'
+          description: URI reference identifying the problem type.
+        title:
+          type: string
+          description: Stable machine-readable error code, e.g. `consent_required`. Clients switch on this value.
+        status:
+          type: integer
+          format: int32
+          description: HTTP status code.
+        detail:
+          type:
+          - string
+          - 'null'
+          description: Human-readable explanation for developers. Never shown to children.
+        instance:
+          type:
+          - string
+          - 'null'
+        traceId:
+          type:
+          - string
+          - 'null'
+          description: Correlates the response with server logs.
+      required:
+      - title
+      - status
+      description: RFC 9457 problem details. `title` carries the error code (see the Error codes table).
+      example:
+        type: https://liplip.app/errors/consent_required
+        title: consent_required
+        status: 403
+        detail: Practice consent is required before recording.
+        traceId: 00-4bf92f35-01
+    ProgressTotals:
+      type: object
+      properties:
+        attempts:
+          type: integer
+          format: int32
+        decided:
+          type: integer
+          format: int32
+        accuracy:
+          type:
+          - number
+          - 'null'
+        pendingMarks:
+          type: integer
+          format: int32
+        activeDays:
+          type: integer
+          format: int32
+      required:
+      - attempts
+      - decided
+      - pendingMarks
+      - activeDays
+    PuzzleGame:
+      type: object
+      properties:
+        itemId:
+          type: integer
+          format: int32
+        text:
+          type: string
+        imageUrl:
+          type:
+          - string
+          - 'null'
+        audioUrl:
+          type:
+          - string
+          - 'null'
+        gridSize:
+          type: integer
+          format: int32
+          minimum: 2
+          maximum: 5
+          default: 3
+      required:
+      - itemId
+      - text
+      - gridSize
+    RecentAttempt:
+      type: object
+      properties:
+        attemptId:
+          type: integer
+          format: int32
+        itemText:
+          type: string
+        letter:
+          type: string
+        position:
+          oneOf:
+          - $ref: '#/components/schemas/SoundPosition'
+          - type: 'null'
+        outcome:
+          oneOf:
+          - $ref: '#/components/schemas/AttemptOutcome'
+          - type: 'null'
+        outcomeSource:
+          oneOf:
+          - $ref: '#/components/schemas/OutcomeSource'
+          - type: 'null'
+        recordedAt:
+          type: string
+          format: date-time
+      required:
+      - attemptId
+      - itemText
+      - letter
+      - recordedAt
+    RegisterRequest:
+      type: object
+      properties:
+        role:
+          $ref: '#/components/schemas/RegisterRole'
+        firstName:
+          type: string
+          minLength: 1
+          maxLength: 100
+        lastName:
+          type: string
+          minLength: 1
+          maxLength: 100
+        email:
+          type: string
+          format: email
+          maxLength: 254
+        password:
+          type: string
+          format: password
+          minLength: 8
+          maxLength: 128
+        phone:
+          type:
+          - string
+          - 'null'
+          maxLength: 32
+        governorate:
+          type:
+          - string
+          - 'null'
+          maxLength: 100
+          description: Parents only.
+        licenseNo:
+          type:
+          - string
+          - 'null'
+          maxLength: 100
+          description: Specialists only.
+        specialty:
+          type:
+          - string
+          - 'null'
+          maxLength: 100
+          description: Specialists only.
+        workplace:
+          type:
+          - string
+          - 'null'
+          maxLength: 200
+          description: Specialists only.
+      required:
+      - role
+      - firstName
+      - lastName
+      - email
+      - password
+      description: Self-registration for parents and Specialists (FR-01). A Specialist starts unverified (FR-05).
+      example:
+        role: Parent
+        firstName: منى
+        lastName: أحمد
+        email: mona@example.com
+        password: S3cure-pass
+        phone: '+201000000000'
+        governorate: القليوبية
+    RegisterRole:
+      type: string
+      enum:
+      - Parent
+      - Specialist
+      description: Roles that can self-register (FR-01).
+    RejectPlanRequest:
+      type: object
+      properties:
+        reason:
+          type: string
+          minLength: 2
+          maxLength: 200
+      required:
+      - reason
+      example:
+        reason: الطفل محتاج يبدأ بالمقاطع الأول
+    RequestSpecialistLinkRequest:
+      type: object
+      properties:
+        specialistEmail:
+          type:
+          - string
+          - 'null'
+          format: email
+          maxLength: 254
+        linkCode:
+          type:
+          - string
+          - 'null'
+          maxLength: 12
+          description: 'Planned (R4): the Specialist''s linking code (D34).'
+      description: Send exactly one of `specialistEmail` or `linkCode`.
+      example:
+        specialistEmail: sara@clinic.example
+        linkCode: null
+    ResetPasswordRequest:
+      type: object
+      properties:
+        token:
+          type: string
+          description: One-time token from the reset email.
+        newPassword:
+          type: string
+          format: password
+          minLength: 8
+          maxLength: 128
+      required:
+      - token
+      - newPassword
+    ReviewDecision:
+      type: string
+      enum:
+      - Approve
+      - RequestChange
+      - Reject
+      description: A Specialist's content review decision.
+    SceneInput:
+      type: object
+      properties:
+        sceneNo:
+          type: integer
+          format: int32
+          minimum: 1
+        text:
+          type:
+          - string
+          - 'null'
+          maxLength: 500
+        image:
+          type:
+          - string
+          - 'null'
+          maxLength: 2048
+        checkpointItemId:
+          type:
+          - integer
+          - 'null'
+          format: int32
+      required:
+      - sceneNo
+    Session:
+      type: object
+      properties:
+        sessionId:
+          type: integer
+          format: int32
+        planId:
+          type: integer
+          format: int32
+        status:
+          $ref: '#/components/schemas/SessionStatus'
+        origin:
+          $ref: '#/components/schemas/SessionOrigin'
+        date:
+          type:
+          - string
+          - 'null'
+          format: date
+        activities:
+          type: array
+          items:
+            $ref: '#/components/schemas/SessionActivity'
+      required:
+      - sessionId
+      - planId
+      - status
+      - origin
+      - activities
+      example:
+        sessionId: 90
+        planId: 14
+        status: Planned
+        origin: Generated
+        date: '2026-12-02'
+        activities:
+        - activityId: 5
+          title: كلمات أولها س
+          type: Drill
+          gameTemplate: PictureNaming
+          order: 1
+          storyId: null
+          items:
+          - itemId: 301
+            text: سمكة
+            imageUrl: /api/content/files/301/image.webp
+            audioUrl: null
+            itemType: Word
+            position: Initial
+            stage: Word
+            letter: س
+    SessionActivity:
+      type: object
+      properties:
+        activityId:
+          type: integer
+          format: int32
+        title:
+          type: string
+        type:
+          oneOf:
+          - $ref: '#/components/schemas/ActivityType'
+          - type: 'null'
+        gameTemplate:
+          oneOf:
+          - $ref: '#/components/schemas/GameTemplate'
+          - type: 'null'
+        order:
+          type: integer
+          format: int32
+        storyId:
+          type:
+          - integer
+          - 'null'
+          format: int32
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/SessionItem'
+      required:
+      - activityId
+      - title
+      - order
+      - items
+    SessionItem:
+      type: object
+      properties:
+        itemId:
+          type: integer
+          format: int32
+        text:
+          type: string
+        imageUrl:
+          type:
+          - string
+          - 'null'
+        audioUrl:
+          type:
+          - string
+          - 'null'
+        itemType:
+          oneOf:
+          - $ref: '#/components/schemas/ItemType'
+          - type: 'null'
+        position:
+          oneOf:
+          - $ref: '#/components/schemas/SoundPosition'
+          - type: 'null'
+        stage:
+          oneOf:
+          - $ref: '#/components/schemas/TrainingStage'
+          - type: 'null'
+        letter:
+          type: string
+      required:
+      - itemId
+      - text
+      - letter
+    SessionOrigin:
+      type: string
+      enum:
+      - Specialist
+      - Generated
+      description: Who created the session.
+    SessionStatus:
+      type: string
+      enum:
+      - Planned
+      - InProgress
+      - Completed
+      description: Practice session status.
+    Sound:
+      type: object
+      properties:
+        id:
+          type: integer
+          format: int32
+        letter:
+          type: string
+        ipa:
+          type:
+          - string
+          - 'null'
+        masteryAge:
+          type:
+          - number
+          - 'null'
+          description: Age in years by which most Egyptian children master the sound.
+        isTherapy:
+          type: boolean
+          description: True for sounds that have therapy content (ر and س in release 1).
+        guidanceCues:
+          type: array
+          items:
+            type: string
+      required:
+      - id
+      - letter
+      - isTherapy
+      - guidanceCues
+      example:
+        id: 10
+        letter: ر
+        ipa: r
+        masteryAge: 6.0
+        isTherapy: true
+        guidanceCues:
+        - ارفع طرف لسانك ورا سنانك
+        - خلي اللسان يرفرف
+    SoundCuesRequest:
+      type: object
+      properties:
+        guidanceCues:
+          type: array
+          items:
+            type: string
+            maxLength: 400
+      required:
+      - guidanceCues
+    SoundPosition:
+      type: string
+      enum:
+      - Initial
+      - Medial
+      - Final
+      description: Where the target sound sits in the word.
+    SoundPositionProgress:
+      type: object
+      properties:
+        soundId:
+          type: integer
+          format: int32
+        letter:
+          type: string
+        position:
+          oneOf:
+          - $ref: '#/components/schemas/SoundPosition'
+          - type: 'null'
+        attempts:
+          type: integer
+          format: int32
+        correct:
+          type: integer
+          format: int32
+        incorrect:
+          type: integer
+          format: int32
+        accuracy:
+          type:
+          - number
+          - 'null'
+        trend:
+          type:
+          - number
+          - 'null'
+          description: Accuracy change between the latest two 7-day periods.
+      required:
+      - soundId
+      - letter
+      - attempts
+      - correct
+      - incorrect
+    SoundRequest:
+      type: object
+      properties:
+        letter:
+          type: string
+          maxLength: 20
+        ipa:
+          type:
+          - string
+          - 'null'
+          maxLength: 50
+        masteryAge:
+          type:
+          - number
+          - 'null'
+          minimum: 0
+          maximum: 12
+      required:
+      - letter
+    SpecialistLinkRequest:
+      type: object
+      properties:
+        childId:
+          type: integer
+          format: int32
+        firstName:
+          type: string
+        ageYears:
+          type: integer
+          format: int32
+        avatarId:
+          type:
+          - integer
+          - 'null'
+          format: int32
+        parentNames:
+          type: array
+          items:
+            type: string
+        requestedAt:
+          type: string
+          format: date-time
+          description: CHILD_PROFILE.LinkedAt, set when the parent sends the request.
+      required:
+      - childId
+      - firstName
+      - ageYears
+      - parentNames
+      - requestedAt
+      example:
+        childId: 7
+        firstName: ليلى
+        ageYears: 6
+        avatarId: 3
+        parentNames:
+        - منى أحمد
+        requestedAt: '2026-11-24T18:00:00Z'
+    SpecialistProfile:
+      type: object
+      properties:
+        licenseNo:
+          type:
+          - string
+          - 'null'
+        specialty:
+          type:
+          - string
+          - 'null'
+        workplace:
+          type:
+          - string
+          - 'null'
+        verifiedAt:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        licenseDocumentUrl:
+          type:
+          - string
+          - 'null'
+          description: 'Planned (R4): uploaded licence document.'
+    Story:
+      type: object
+      properties:
+        id:
+          type: integer
+          format: int32
+        title:
+          type: string
+        targetLetter:
+          type:
+          - string
+          - 'null'
+        scenes:
+          type: array
+          items:
+            $ref: '#/components/schemas/StoryScene'
+      required:
+      - id
+      - title
+      - scenes
+      example:
+        id: 1
+        title: لبلب والجرس الضايع
+        targetLetter: س
+        scenes:
+        - sceneNo: 1
+          text: لبلب صحي الصبح ومالقاش الجرس بتاعه!
+          image: /assets/story/scene_01.webp
+          checkpoint: null
+        - sceneNo: 2
+          text: 'قول معايا: جرس!'
+          image: /assets/story/scene_02.webp
+          checkpoint:
+            itemId: 303
+            text: جرس
+            imageUrl: /api/content/files/303/image.webp
+            audioUrl: null
+    StoryRequest:
+      type: object
+      properties:
+        title:
+          type: string
+          maxLength: 200
+        storyType:
+          type:
+          - string
+          - 'null'
+          maxLength: 50
+        scenes:
+          type: array
+          items:
+            $ref: '#/components/schemas/SceneInput'
+          minItems: 1
+      required:
+      - title
+      - scenes
+    StoryScene:
+      type: object
+      properties:
+        sceneNo:
+          type: integer
+          format: int32
+          minimum: 1
+        text:
+          type:
+          - string
+          - 'null'
+        image:
+          type:
+          - string
+          - 'null'
+        checkpoint:
+          oneOf:
+          - $ref: '#/components/schemas/ContentCard'
+          - type: 'null'
+      required:
+      - sceneNo
+      description: '`checkpoint` maps the CHECKPOINT relationship: the word the child says in this scene, or null.'
+    StorySummary:
+      type: object
+      properties:
+        id:
+          type: integer
+          format: int32
+        title:
+          type: string
+        storyType:
+          type:
+          - string
+          - 'null'
+        sceneCount:
+          type: integer
+          format: int32
+        coverImage:
+          type:
+          - string
+          - 'null'
+        targetLetter:
+          type:
+          - string
+          - 'null'
+      required:
+      - id
+      - title
+      - sceneCount
+      example:
+        id: 1
+        title: لبلب والجرس الضايع
+        storyType: Checkpoint
+        sceneCount: 6
+        coverImage: /assets/story/scene_01.webp
+        targetLetter: س
+    TrainingStage:
+      type: string
+      enum:
+      - Syllable
+      - Word
+      - Sentence
+      - Story
+      description: 'Training stages in order (FR-37): syllables → words → sentences → stories.'
+    UpdateAccountRequest:
+      type: object
+      properties:
+        firstName:
+          type: string
+          minLength: 1
+          maxLength: 100
+        lastName:
+          type: string
+          minLength: 1
+          maxLength: 100
+        phone:
+          type:
+          - string
+          - 'null'
+          maxLength: 32
+        governorate:
+          type:
+          - string
+          - 'null'
+          maxLength: 100
+        specialty:
+          type:
+          - string
+          - 'null'
+          maxLength: 100
+        workplace:
+          type:
+          - string
+          - 'null'
+          maxLength: 200
+      required:
+      - firstName
+      - lastName
+      example:
+        firstName: منى
+        lastName: أحمد
+        phone: '+201000000000'
+        governorate: القليوبية
+    UpdateChildRequest:
+      type: object
+      properties:
+        fullName:
+          type: string
+          minLength: 2
+          maxLength: 100
+        birthDate:
+          type: string
+          format: date
+        gender:
+          oneOf:
+          - $ref: '#/components/schemas/Gender'
+          - type: 'null'
+        dialect:
+          type:
+          - string
+          - 'null'
+          maxLength: 50
+        avatarId:
+          type:
+          - integer
+          - 'null'
+          format: int32
+          minimum: 1
+          maximum: 12
+      required:
+      - fullName
+      - birthDate
+      example:
+        fullName: ليلى حسن
+        birthDate: '2020-05-14'
+        gender: Female
+        dialect: Egyptian
+        avatarId: 5
+    User:
+      type: object
+      properties:
+        id:
+          type: integer
+          format: int32
+        firstName:
+          type: string
+        lastName:
+          type: string
+        email:
+          type: string
+          format: email
+        role:
+          $ref: '#/components/schemas/UserRole'
+        isVerified:
+          type:
+          - boolean
+          - 'null'
+          description: 'Specialists only: true once an admin has verified the account (FR-05).'
+      required:
+      - id
+      - firstName
+      - lastName
+      - email
+      - role
+      example:
+        id: 12
+        firstName: منى
+        lastName: أحمد
+        email: mona@example.com
+        role: Parent
+        isVerified: null
+    UserRole:
+      type: string
+      enum:
+      - Parent
+      - Specialist
+      - Admin
+      description: Account role. Admin accounts are never self-registered.
+    ValidationProblemDetails:
+      allOf:
+      - $ref: '#/components/schemas/ProblemDetails'
+      - type: object
+        properties:
+          errors:
+            type: object
+            additionalProperties:
+              type: array
+              items:
+                type: string
+            description: Field name → list of messages.
+        required:
+        - errors
+      description: 400 response for invalid input.
+      example:
+        title: validation_failed
+        status: 400
+        errors:
+          fullName:
+          - The FullName field is required.
+    VideoSession:
+      type: object
+      properties:
+        id:
+          type: integer
+          format: int32
+        childId:
+          type: integer
+          format: int32
+        specialistId:
+          type: integer
+          format: int32
+        scheduledAt:
+          type: string
+          format: date-time
+        durationMin:
+          type: integer
+          format: int32
+        status:
+          $ref: '#/components/schemas/VideoSessionStatus'
+        meetingUrl:
+          type:
+          - string
+          - 'null'
+        joinedAt:
+          type:
+          - string
+          - 'null'
+          format: date-time
+      required:
+      - id
+      - childId
+      - specialistId
+      - scheduledAt
+      - durationMin
+      - status
+    VideoSessionStatus:
+      type: string
+      enum:
+      - Scheduled
+      - Live
+      - Completed
+      - Cancelled
+      description: Video consultation status (planned, FR-45).

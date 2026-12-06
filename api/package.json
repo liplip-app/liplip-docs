@@ -1,0 +1,17 @@
+{
+  "name": "liplip-api-contract",
+  "private": true,
+  "description": "LipLip API contract: lint, mock servers, docs and client types.",
+  "scripts": {
+    "lint": "redocly lint openapi.yaml ai-service.yaml",
+    "mock": "prism mock openapi.yaml -p 4010",
+    "mock:ai": "prism mock ai-service.yaml -p 4011",
+    "docs": "redocly build-docs openapi.yaml -o api-reference.html",
+    "types": "openapi-typescript openapi.yaml -o liplip-api.d.ts"
+  },
+  "devDependencies": {
+    "@redocly/cli": "1.34.3",
+    "@stoplight/prism-cli": "5.12.0",
+    "openapi-typescript": "7.6.1"
+  }
+}

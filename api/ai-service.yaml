@@ -1,0 +1,167 @@
+# LipLip AI service contract (internal) — between the .NET API and the AI team's speech-assessment service.
+# Only the .NET API calls this service. Browsers and the Flutter app never call it.
+openapi: 3.1.0
+info:
+  title: LipLip AI Service (internal)
+  version: 1.0.0
+  description: |-
+    The AI team owns everything behind this interface: which model or cloud provider judges the attempt, the
+    rubric prompt, Egyptian-dialect rules and thresholds. The .NET API only depends on this contract, so the
+    provider can change (Gemini today, a fine-tuned Egyptian model later) without touching the backend (NFR-21).
+
+    ## Rules
+    - Input audio is always **WAV, PCM 16-bit, 16 kHz, mono**, at most 15 seconds. The .NET API has already validated it.
+    - The service must answer within **8 seconds**. The .NET API times out after that and sends the attempt to manual marking.
+    - When the model is not confident, answer `Uncertain`. Never guess: a person will mark it (FR-35).
+    - Dialect forms that are normal in Egyptian Arabic (for example ق → ء, ث → ت) are **not** errors unless they are the target sound.
+    - The service stores nothing. Recordings stay in the .NET API's encrypted store.
+    - `raw` is stored as-is in `ATTEMPT.RawJson` for later evaluation.
+
+    ## Auth
+    Service-to-service: the .NET API sends `X-Api-Key`. The key lives in both services' `.env` and is never committed.
+servers:
+  - url: http://localhost:8000
+    description: Local Python service (FastAPI suggested).
+  - url: http://localhost:4011
+    description: Prism mock (`npm run mock:ai`).
+security:
+  - apiKey: []
+tags:
+  - name: Assessment
+    description: Judge one attempt.
+  - name: System
+    description: Health and model info.
+paths:
+  /v1/assess:
+    post:
+      tags: [Assessment]
+      operationId: assessAttempt
+      summary: Judge whether the child produced the target sound
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/AssessRequest'
+      responses:
+        '200':
+          description: The provider's judgement.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssessResponse'
+              examples:
+                correct:
+                  value: {outcome: Correct, confidence: 0.91, rawScore: 0.88, provider: Gemini, modelVersion: gemini-4-hydrogen,
+                          latencyMs: 1840, detectedSubstitution: null, raw: {verdict: correct, reason: "clear /s/ at onset"}}
+                uncertain:
+                  value: {outcome: Uncertain, confidence: 0.41, rawScore: null, provider: Gemini, modelVersion: gemini-4-hydrogen,
+                          latencyMs: 2210, detectedSubstitution: null, raw: {verdict: unclear, reason: "background noise"}}
+        '400':
+          $ref: '#/components/responses/Problem'
+        '401':
+          $ref: '#/components/responses/Problem'
+        '503':
+          $ref: '#/components/responses/Problem'
+  /v1/health:
+    get:
+      tags: [System]
+      operationId: getAiHealth
+      summary: Health and active provider
+      security: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AiHealth'
+components:
+  securitySchemes:
+    apiKey:
+      type: apiKey
+      in: header
+      name: X-Api-Key
+  responses:
+    Problem:
+      description: Error (RFC 9457 problem details). 503 = the provider is down; the .NET API sends the attempt to manual marking.
+      content:
+        application/problem+json:
+          schema:
+            type: object
+            required: [title, status]
+            properties:
+              title: {type: string, description: "Error code, e.g. invalid_audio, provider_unavailable."}
+              status: {type: integer}
+              detail: {type: [string, 'null']}
+          example: {title: provider_unavailable, status: 503, detail: "Upstream model timed out."}
+  schemas:
+    SoundPosition:
+      type: string
+      enum: [Initial, Medial, Final]
+    AssessRequest:
+      type: object
+      required: [audio, targetText, targetSound]
+      properties:
+        audio:
+          type: string
+          contentMediaType: audio/wav
+          description: WAV, PCM 16-bit, 16 kHz, mono, ≤ 15 s.
+        targetText:
+          type: string
+          maxLength: 200
+          description: What the child was asked to say, e.g. «سمكة».
+        targetSound:
+          type: string
+          maxLength: 20
+          description: The letter being practised, e.g. «س».
+        position:
+          oneOf:
+            - $ref: '#/components/schemas/SoundPosition'
+            - type: 'null'
+        itemType:
+          type: [string, 'null']
+          enum: [Syllable, Word, Sentence, null]
+        childAgeMonths:
+          type: [integer, 'null']
+          minimum: 24
+          maximum: 144
+          description: Lets the service apply age norms. No name or id is ever sent.
+        dialect:
+          type: [string, 'null']
+          default: Egyptian
+    AssessResponse:
+      type: object
+      required: [outcome, confidence, provider, latencyMs, raw]
+      properties:
+        outcome:
+          type: string
+          enum: [Correct, Incorrect, Uncertain]
+        confidence:
+          type: number
+          minimum: 0
+          maximum: 1
+        rawScore:
+          type: [number, 'null']
+          description: Provider-specific score, when it has one.
+        provider:
+          type: string
+          description: e.g. Gemini, Azure, LipLipEG-v1.
+        modelVersion:
+          type: [string, 'null']
+        latencyMs:
+          type: integer
+        detectedSubstitution:
+          type: [string, 'null']
+          description: For example «ل» when the child said لمّان instead of رمّان, if the provider can tell.
+        raw:
+          type: object
+          additionalProperties: true
+          description: The provider's raw answer, stored in ATTEMPT.RawJson.
+    AiHealth:
+      type: object
+      required: [status, provider]
+      properties:
+        status: {type: string, enum: [ok, degraded]}
+        provider: {type: string}
+        modelVersion: {type: [string, 'null']}
